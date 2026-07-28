@@ -1704,7 +1704,14 @@ class QuickNoteApp(tk.Tk):
         self.after(0, lambda: (self._show_window(), self.open_settings()))
 
     def _tray_quit(self, icon=None, item=None):
-        self.after(0, self._real_quit)
+        self.after(0, self._deiconify_and_quit)
+
+    def _deiconify_and_quit(self):
+        """托盘退出：先显示主窗口，再延迟弹保存确认（等窗口渲染完成）"""
+        self.deiconify()
+        self.lift()
+        self.focus_force()
+        self.after(150, self._real_quit)
 
     def _real_quit(self):
         """退出：有未保存的 local/webdav 标签时弹窗确认，草稿和临时标签静默保存"""
@@ -2799,8 +2806,7 @@ class QuickNoteApp(tk.Tk):
             pass  # 保存失败不打扰用户
 
     def _scratch_close(self, key):
-        """关闭临时标签（kind=temp），询问保存或丢弃。
-        若保存到 local 根目录下，自动转为本地文件标签管理。"""
+        """关闭临时标签（kind=temp），询问保存或丢弃。"""
         st = self.tabs.get(key)
         if not st:
             return
@@ -2813,42 +2819,8 @@ class QuickNoteApp(tk.Tk):
             if r is None:
                 return
             if r:
-                path = filedialog.asksaveasfilename(
-                    parent=self, defaultextension=".md",
-                    filetypes=[("Markdown", "*.md"), ("文本", "*.txt"),
-                               ("所有文件", "*.*")],
-                    title="保存临时标签为")
-                if not path:
-                    return
-                try:
-                    full = st.text.get("1.0", "end-1c")
-                    path = os.path.abspath(path)
-                    # 保存到 local 根目录下 → 转为本地管理标签
-                    if self.local and path.startswith(
-                            os.path.abspath(self.local.root)):
-                        rel = os.path.relpath(path, self.local.root).replace("\\", "/")
-                        self.local.write(rel, full)
-                        new_key = self._tab_key("local", rel)
-                        st.kind = "local"
-                        st.rel = rel
-                        st.name = os.path.basename(path)
-                        st.dirty = False
-                        st.text.edit_modified(False)
-                        del self.tabs[key]
-                        self.tabs[new_key] = st
-                        self.nb.tab(st.frame, text=self._tab_label(st))
-                        self._refresh_tree_roots()
-                        self.set_status(f"已保存并转为管理: {os.path.basename(path)}")
-                        # 重新绑定 <<Modified>> 到新 key
-                        st.text.unbind("<<Modified>>")
-                        st.text.bind("<<Modified>>", lambda e, k=new_key: self._on_modified(k))
-                        return  # 不关闭，保留为正常标签
-                    else:
-                        with open(path, "w", encoding="utf-8") as f:
-                            f.write(full)
-                        self.set_status(f"已保存为 {os.path.basename(path)}")
-                except Exception as e:
-                    messagebox.showerror("保存", str(e), parent=self)
+                self._scratch_save_as(key)
+                if key not in self.tabs:  # 已转为本地标签（key 被替换）
                     return
         # 清理
         self.nb.forget(st.frame)
@@ -3156,6 +3128,11 @@ class QuickNoteApp(tk.Tk):
         st = self.current_tab()
         if not st:
             return
+        # 临时标签 Ctrl+S → 另存为
+        if st.kind == "temp":
+            key = st.rel
+            self._scratch_save_as(key)
+            return
         if not st.dirty:
             self.set_status("无需保存")
             return
@@ -3168,6 +3145,44 @@ class QuickNoteApp(tk.Tk):
             self.nb.tab(idx, text=self._tab_label(st))
             st.text.edit_modified(False)
             self.set_status(f"已保存 {st.name}")
+        except Exception as e:
+            messagebox.showerror("保存", str(e), parent=self)
+
+    def _scratch_save_as(self, key):
+        """临时标签另存为文件（Ctrl+S 触发或关闭时选择保存）"""
+        st = self.tabs.get(key)
+        if not st:
+            return
+        path = filedialog.asksaveasfilename(
+            parent=self, defaultextension=".md",
+            filetypes=[("Markdown", "*.md"), ("文本", "*.txt"),
+                       ("所有文件", "*.*")],
+            title="保存临时标签为")
+        if not path:
+            return
+        try:
+            full = st.text.get("1.0", "end-1c")
+            path = os.path.abspath(path)
+            if self.local and path.startswith(os.path.abspath(self.local.root)):
+                rel = os.path.relpath(path, self.local.root).replace("\\", "/")
+                self.local.write(rel, full)
+                new_key = self._tab_key("local", rel)
+                st.kind = "local"
+                st.rel = rel
+                st.name = os.path.basename(path)
+                st.dirty = False
+                st.text.edit_modified(False)
+                del self.tabs[key]
+                self.tabs[new_key] = st
+                self.nb.tab(st.frame, text=self._tab_label(st))
+                self._refresh_tree_roots()
+                self.set_status(f"已保存并转为管理: {os.path.basename(path)}")
+                st.text.unbind("<<Modified>>")
+                st.text.bind("<<Modified>>", lambda e, k=new_key: self._on_modified(k))
+            else:
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(full)
+                self.set_status(f"已保存为 {os.path.basename(path)}")
         except Exception as e:
             messagebox.showerror("保存", str(e), parent=self)
 
