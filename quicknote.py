@@ -1714,19 +1714,19 @@ class QuickNoteApp(tk.Tk):
         self.after(150, self._real_quit)
 
     def _real_quit(self):
-        """退出：有未保存的 local/webdav 标签时弹窗确认，草稿和临时标签静默保存"""
-        self.deiconify()  # 确保主窗口可见（托盘退出时窗口可能已隐藏）
+        """退出：有未保存的正式标签时弹窗，非正式标签静默保存"""
+        self.deiconify()
+        # 只检查 local/webdav 标签的 dirty 状态
         dirty_local = [(k, st) for k, st in self.tabs.items()
                        if st.kind in ("local", "webdav") and st.dirty]
-        discard_dirty = False
         if dirty_local:
             names = ", ".join(st.name for _, st in dirty_local)
             r = messagebox.askyesnocancel(
                 "退出", f"以下文件有未保存的修改:\n{names}\n\n是否保存后退出？\n"
-                "是 = 保存并退出  否 = 放弃修改并退出  取消 = 不退出",
+                "是 = 保存并退出  否 = 放弃并退出  取消 = 不退出",
                 parent=self)
             if r is None:
-                return  # 取消
+                return
             if r:
                 for k, st in dirty_local:
                     try:
@@ -1735,14 +1735,10 @@ class QuickNoteApp(tk.Tk):
                             self.local.write(st.rel, content)
                         elif st.kind == "webdav" and self.wd:
                             self.wd.write(st.rel, content)
-                        st.dirty = False
                     except Exception as e:
                         messagebox.showerror("保存", f"{st.name}: {e}", parent=self)
-            else:
-                discard_dirty = True  # 用户选择放弃，下面的循环不再保存
-        # 保存永久草稿
+        # 非正式标签：静默保存（不弹窗）
         self._save_scratch()
-        # 保存所有临时标签到 data/__unsaved_*.md
         for key, st in list(self.tabs.items()):
             if st.kind == "temp":
                 content = st.text.get("1.0", "end-1c").strip()
@@ -1753,18 +1749,6 @@ class QuickNoteApp(tk.Tk):
                     try:
                         with open(path, "w", encoding="utf-8") as f:
                             f.write(st.text.get("1.0", "end-1c"))
-                    except Exception:
-                        pass
-        # 保存残留 dirty 标签（仅当用户未选择放弃时）
-        if not discard_dirty:
-            for key, st in list(self.tabs.items()):
-                if st.kind in ("local", "webdav") and st.dirty:
-                    try:
-                        content = st.text.get("1.0", "end-1c")
-                        if st.kind == "local" and self.local:
-                            self.local.write(st.rel, content)
-                        elif st.kind == "webdav" and self.wd:
-                            self.wd.write(st.rel, content)
                     except Exception:
                         pass
         self._stop_hotkey()
