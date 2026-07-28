@@ -1366,7 +1366,7 @@ class SettingsDialog(tk.Toplevel):
         tk.Radiobutton(tree_pos_frame, text="右侧", variable=self.tree_pos_var,
                        value="right", bg="#F0F0F0").pack(side="left", padx=(12, 0))
         tk.Label(tab_ui, anchor="w", justify="left", fg="#666",
-                 text="重启后生效").grid(
+                 text="即时生效").grid(
             row=row, column=1, sticky="se", **pad)
 
         # ==================== 热键 ====================
@@ -3241,6 +3241,12 @@ class QuickNoteApp(tk.Tk):
     def apply_config(self):
         self._build_backends()
         self._refresh_tree_roots()
+        # 动态切换树位置（无需重启）
+        self._main.forget(self._left)
+        if self.cfg.tree_position == "right":
+            self._main.add(self._left, weight=0)
+        else:
+            self._main.insert(0, self._left, weight=0)
         self._start_hotkey()
         self._bind_preview_hotkey()
         self._bind_float_hotkey()
