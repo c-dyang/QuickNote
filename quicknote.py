@@ -2763,9 +2763,9 @@ class QuickNoteApp(tk.Tk):
         frame.columnconfigure(1, weight=1)
         if content:
             text.insert("1.0", content)
-            text.edit_modified(True)
+            text.edit_modified(False)
         st = TabState(frame, text, "temp", key, name)
-        st.dirty = bool(content)
+        st.dirty = False
         self.tabs[key] = st
         self.nb.add(frame, text=self._tab_label(st))
         self.nb.select(frame)
@@ -2798,8 +2798,7 @@ class QuickNoteApp(tk.Tk):
         st = self.tabs.get(key)
         if not st:
             return
-        content_has = bool(st.text.get("1.0", "end-1c").strip())
-        if content_has:
+        if st.dirty:
             r = messagebox.askyesnocancel(
                 "临时标签", f"「{st.custom_label or st.name}」中有内容，要另存为文件吗？\n"
                 "是 = 另存为文件  否 = 丢弃  取消 = 不关闭",
