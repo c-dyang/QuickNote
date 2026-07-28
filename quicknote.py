@@ -1708,8 +1708,10 @@ class QuickNoteApp(tk.Tk):
 
     def _real_quit(self):
         """退出：有未保存的 local/webdav 标签时弹窗确认，草稿和临时标签静默保存"""
+        self.deiconify()  # 确保主窗口可见（托盘退出时窗口可能已隐藏）
         dirty_local = [(k, st) for k, st in self.tabs.items()
                        if st.kind in ("local", "webdav") and st.dirty]
+        discard_dirty = False
         if dirty_local:
             names = ", ".join(st.name for _, st in dirty_local)
             r = messagebox.askyesnocancel(
@@ -1729,7 +1731,8 @@ class QuickNoteApp(tk.Tk):
                         st.dirty = False
                     except Exception as e:
                         messagebox.showerror("保存", f"{st.name}: {e}", parent=self)
-            # 否则放弃（不保存）
+            else:
+                discard_dirty = True  # 用户选择放弃，下面的循环不再保存
         # 保存永久草稿
         self._save_scratch()
         # 保存所有临时标签到 data/__unsaved_*.md
@@ -1745,17 +1748,18 @@ class QuickNoteApp(tk.Tk):
                             f.write(st.text.get("1.0", "end-1c"))
                     except Exception:
                         pass
-        # 保存本地文件标签中有 dirty 标记的
-        for key, st in list(self.tabs.items()):
-            if st.kind in ("local", "webdav") and st.dirty:
-                try:
-                    content = st.text.get("1.0", "end-1c")
-                    if st.kind == "local" and self.local:
-                        self.local.write(st.rel, content)
-                    elif st.kind == "webdav" and self.wd:
-                        self.wd.write(st.rel, content)
-                except Exception:
-                    pass
+        # 保存残留 dirty 标签（仅当用户未选择放弃时）
+        if not discard_dirty:
+            for key, st in list(self.tabs.items()):
+                if st.kind in ("local", "webdav") and st.dirty:
+                    try:
+                        content = st.text.get("1.0", "end-1c")
+                        if st.kind == "local" and self.local:
+                            self.local.write(st.rel, content)
+                        elif st.kind == "webdav" and self.wd:
+                            self.wd.write(st.rel, content)
+                    except Exception:
+                        pass
         self._stop_hotkey()
         if self.tray:
             try:
@@ -2133,6 +2137,26 @@ class QuickNoteApp(tk.Tk):
         if self.wd:
             self.tree.insert("", "end", iid="W|", text="  WebDAV", open=True, tags=("root_node",))
             self._populate("W|")
+        self._refresh_temp_tree()
+
+    def _refresh_temp_tree(self):
+        """刷新临时标签根节点（显示所有 kind=temp 的标签）"""
+        # 删掉旧的临时标签子节点（如果根节点存在）
+        if self.tree.exists("T|"):
+            for child in list(self.tree.get_children("T|")):
+                self.tree.delete(child)
+            if not any(st.kind == "temp" for st in self.tabs.values()):
+                self.tree.delete("T|")  # 无临时标签时移除根节点
+                return
+        else:
+            if not any(st.kind == "temp" for st in self.tabs.values()):
+                return  # 无临时标签，无需创建
+            self.tree.insert("", "end", iid="T|", text="  📝 临时标签", open=True, tags=("root_node",))
+        for key, st in self.tabs.items():
+            if st.kind == "temp":
+                iid = f"T|{st.rel}"
+                label = st.custom_label or st.name
+                self.tree.insert("T|", "end", iid=iid, text=f"    {label}", tags=("temp_file",))
 
     def _populate(self, iid):
         kind, rel = self._node_key(iid)
@@ -2167,8 +2191,16 @@ class QuickNoteApp(tk.Tk):
                 self.tree.insert(cid, "end", iid=cid + "/__d__", text="")
 
     def _on_tree_click(self, event):
-        """记录最近一次点击的节点 IID（零坐标依赖，focus 自动切换）"""
-        self._last_tree_click_iid = self.tree.focus()
+        """记录最近一次点击的节点 IID，临时标签节点切换到对应标签"""
+        iid = self.tree.identify_row(event.y)
+        self._last_tree_click_iid = iid
+        # 点击临时标签节点 → 切换标签
+        if iid and iid.startswith("T|"):
+            key = iid[2:]
+            st = self.tabs.get(key)
+            if st:
+                self.nb.select(st.frame)
+            return "break"
 
     def on_tree_open(self, event=None):
         """展开箭头：用上次点击记录的 IID 定位被展开的节点（不依赖坐标）"""
@@ -2205,6 +2237,9 @@ class QuickNoteApp(tk.Tk):
         self.tree.selection_set(iid)
         self.tree.focus(iid)
         kind, rel = self._node_key(iid)
+        # 临时标签：只需切换到对应标签，无右键菜单
+        if kind == "T":
+            return
         backend = self._backend_of(kind)
         if not backend:
             return
@@ -2748,6 +2783,7 @@ class QuickNoteApp(tk.Tk):
         if self._empty_hint.winfo_exists():
             self._empty_hint.place_forget()
         self.set_status(f"{name} — Ctrl+S 保存为文件")
+        self._refresh_temp_tree()
 
     def _save_scratch(self):
         """永久草稿实时保存到 data/__scratch.md"""
@@ -2763,12 +2799,13 @@ class QuickNoteApp(tk.Tk):
             pass  # 保存失败不打扰用户
 
     def _scratch_close(self, key):
-        """关闭临时标签（kind=temp），询问保存或丢弃"""
+        """关闭临时标签（kind=temp），询问保存或丢弃。
+        若保存到 local 根目录下，自动转为本地文件标签管理。"""
         st = self.tabs.get(key)
         if not st:
             return
-        content = st.text.get("1.0", "end-1c").strip()
-        if content:
+        content_has = bool(st.text.get("1.0", "end-1c").strip())
+        if content_has:
             r = messagebox.askyesnocancel(
                 "临时标签", f"「{st.custom_label or st.name}」中有内容，要另存为文件吗？\n"
                 "是 = 另存为文件  否 = 丢弃  取消 = 不关闭",
@@ -2785,14 +2822,31 @@ class QuickNoteApp(tk.Tk):
                     return
                 try:
                     full = st.text.get("1.0", "end-1c")
-                    if self.local and os.path.dirname(path).startswith(
-                            self.local.root):
-                        rel = os.path.relpath(path, self.local.root)
+                    path = os.path.abspath(path)
+                    # 保存到 local 根目录下 → 转为本地管理标签
+                    if self.local and path.startswith(
+                            os.path.abspath(self.local.root)):
+                        rel = os.path.relpath(path, self.local.root).replace("\\", "/")
                         self.local.write(rel, full)
+                        new_key = self._tab_key("local", rel)
+                        st.kind = "local"
+                        st.rel = rel
+                        st.name = os.path.basename(path)
+                        st.dirty = False
+                        st.text.edit_modified(False)
+                        del self.tabs[key]
+                        self.tabs[new_key] = st
+                        self.nb.tab(st.frame, text=self._tab_label(st))
+                        self._refresh_tree_roots()
+                        self.set_status(f"已保存并转为管理: {os.path.basename(path)}")
+                        # 重新绑定 <<Modified>> 到新 key
+                        st.text.unbind("<<Modified>>")
+                        st.text.bind("<<Modified>>", lambda e, k=new_key: self._on_modified(k))
+                        return  # 不关闭，保留为正常标签
                     else:
                         with open(path, "w", encoding="utf-8") as f:
                             f.write(full)
-                    self.set_status(f"已保存为 {os.path.basename(path)}")
+                        self.set_status(f"已保存为 {os.path.basename(path)}")
                 except Exception as e:
                     messagebox.showerror("保存", str(e), parent=self)
                     return
@@ -2800,6 +2854,7 @@ class QuickNoteApp(tk.Tk):
         self.nb.forget(st.frame)
         del self.tabs[key]
         st.frame.destroy()
+        self._refresh_temp_tree()
 
     def _tab_key(self, kind, rel):
         return f"{kind}|{rel}"
