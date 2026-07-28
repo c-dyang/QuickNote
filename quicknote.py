@@ -2909,7 +2909,14 @@ class QuickNoteApp(tk.Tk):
         except Exception as e:
             messagebox.showerror("打开", f"无法读取文件:\n{filepath}\n\n{e}", parent=self)
             return
-        self._create_scratch_tab(content, label=name)
+        self._create_temp_tab(content=content)
+        # 更新标签为文件名
+        last_key = f"temp|{self._scratch_seq}"
+        if last_key in self.tabs:
+            st = self.tabs[last_key]
+            st.name = name
+            idx = self.nb.index(st.frame)
+            self.nb.tab(idx, text=self._tab_label(st))
 
     def _poll_open_queue(self):
         """定期检查队列文件，处理其他实例发来的文件路径"""
