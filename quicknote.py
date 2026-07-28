@@ -1704,22 +1704,25 @@ class QuickNoteApp(tk.Tk):
         self.after(0, lambda: (self._show_window(), self.open_settings()))
 
     def _tray_quit(self, icon=None, item=None):
-        self.after(0, self._deiconify_and_quit)
+        """托盘退出：切到主线程弹确认后关闭"""
+        self.set_status("正在退出…")
+        self.after(0, self._tray_quit_main)
 
-    def _deiconify_and_quit(self):
-        """托盘退出：先显示主窗口，再延迟弹保存确认（等窗口渲染完成）"""
+    def _tray_quit_main(self):
+        """主线程：显示窗口 → 弹保存确认 → 关闭"""
         self.deiconify()
         self.lift()
         self.focus_force()
-        self.after(150, self._real_quit)
+        self.update_idletasks()
+        self._real_quit()
 
     def _real_quit(self):
         """退出：有未保存的正式标签时弹窗，非正式标签静默保存"""
-        self.deiconify()
         # 只检查 local/webdav 标签的 dirty 状态
         dirty_local = [(k, st) for k, st in self.tabs.items()
                        if st.kind in ("local", "webdav") and st.dirty]
         if dirty_local:
+            self.focus_force()
             names = ", ".join(st.name for _, st in dirty_local)
             r = messagebox.askyesnocancel(
                 "退出", f"以下文件有未保存的修改:\n{names}\n\n是否保存后退出？\n"
