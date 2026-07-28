@@ -1906,7 +1906,7 @@ class QuickNoteApp(tk.Tk):
         # 按 tree_position 配置排列左右面板
         if self.cfg.tree_position == "right":
             main.add(right, weight=1)
-            main.insert(0, left, weight=0)
+            main.add(left, weight=0)
         else:
             main.add(left, weight=0)
             main.add(right, weight=1)
