@@ -1719,9 +1719,9 @@ class QuickNoteApp(tk.Tk):
 
     def _real_quit(self):
         """退出：有未保存的正式标签时弹窗，非正式标签静默保存"""
-        # 只检查 local/webdav 标签的 dirty 状态
+        # 只检查 local/webdav 标签的 dirty 状态（kind 值为 "L"/"W"）
         dirty_local = [(k, st) for k, st in self.tabs.items()
-                       if st.kind in ("local", "webdav") and st.dirty]
+                       if st.kind in ("L", "W") and st.dirty]
         if dirty_local:
             self.focus_force()
             names = ", ".join(st.name for _, st in dirty_local)
@@ -1735,9 +1735,9 @@ class QuickNoteApp(tk.Tk):
                 for k, st in dirty_local:
                     try:
                         content = st.text.get("1.0", "end-1c")
-                        if st.kind == "local" and self.local:
+                        if st.kind == "L" and self.local:
                             self.local.write(st.rel, content)
-                        elif st.kind == "webdav" and self.wd:
+                        elif st.kind == "W" and self.wd:
                             self.wd.write(st.rel, content)
                     except Exception as e:
                         messagebox.showerror("保存", f"{st.name}: {e}", parent=self)
