@@ -1707,7 +1707,29 @@ class QuickNoteApp(tk.Tk):
         self.after(0, self._real_quit)
 
     def _real_quit(self):
-        """退出前静默保存草稿和临时标签，不弹窗打扰"""
+        """退出：有未保存的 local/webdav 标签时弹窗确认，草稿和临时标签静默保存"""
+        dirty_local = [(k, st) for k, st in self.tabs.items()
+                       if st.kind in ("local", "webdav") and st.dirty]
+        if dirty_local:
+            names = ", ".join(st.name for _, st in dirty_local)
+            r = messagebox.askyesnocancel(
+                "退出", f"以下文件有未保存的修改:\n{names}\n\n是否保存后退出？\n"
+                "是 = 保存并退出  否 = 放弃修改并退出  取消 = 不退出",
+                parent=self)
+            if r is None:
+                return  # 取消
+            if r:
+                for k, st in dirty_local:
+                    try:
+                        content = st.text.get("1.0", "end-1c")
+                        if st.kind == "local" and self.local:
+                            self.local.write(st.rel, content)
+                        elif st.kind == "webdav" and self.wd:
+                            self.wd.write(st.rel, content)
+                        st.dirty = False
+                    except Exception as e:
+                        messagebox.showerror("保存", f"{st.name}: {e}", parent=self)
+            # 否则放弃（不保存）
         # 保存永久草稿
         self._save_scratch()
         # 保存所有临时标签到 data/__unsaved_*.md
