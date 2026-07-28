@@ -1704,7 +1704,8 @@ class QuickNoteApp(tk.Tk):
         self.after(0, lambda: (self._show_window(), self.open_settings()))
 
     def _tray_quit(self, icon=None, item=None):
-        """托盘退出：切到主线程弹确认后关闭（pystray 线程用 after 安全调度）"""
+        """托盘退出：先停 pystray，再切主线程弹确认"""
+        icon.stop()
         self.after(0, self._tray_quit_main)
 
     def _tray_quit_main(self):
