@@ -19,7 +19,7 @@ import threading
 import time
 import tkinter as tk
 import tkinter.font as tkfont
-from datetime import datetime
+from datetime import datetime, timedelta
 from tkinter import filedialog, messagebox, simpledialog, ttk
 from urllib.parse import quote, unquote
 from xml.etree import ElementTree as ET
@@ -265,6 +265,8 @@ class Config:
         "draft_calc": True,      # 草稿行内计算（= 前缀表达式求值）
         "tree_position": "left", # 文件树位置: "left"=左侧, "right"=右侧
         "float_alpha": 0.88,    # 悬浮模式透明度: 0.1 ~ 1.0
+        "temp_ttl_days": 7,    # 临时标签缓存保留天数: 1-30
+        "temp_cache": {},      # {filename: {"saved": "YYYY-MM-DD HH:MM"}}
     }
 
     def __init__(self, data=None):
@@ -1358,6 +1360,24 @@ class SettingsDialog(tk.Toplevel):
                  text="悬浮模式下生效").grid(row=row, column=1, sticky="se", **pad)
         row += 1
 
+        _add_ui("缓存保留天数:")
+        ttl_frame = tk.Frame(tab_ui, bg="#F0F0F0")
+        ttl_frame.grid(row=row, column=1, sticky="w", **pad)
+        self.ttl_scale = tk.Scale(ttl_frame, from_=1, to=30,
+            orient="horizontal", length=200, showvalue=False,
+            bg="#F0F0F0", troughcolor="#D0D0D0",
+            command=lambda v: self._ttl_label_var.set(f"{int(float(v))} 天"))
+        self.ttl_scale.pack(side="left")
+        self.ttl_scale.set(getattr(cfg, "temp_ttl_days", 7))
+        self._ttl_label_var = tk.StringVar(
+            value=f"{getattr(cfg, 'temp_ttl_days', 7)} 天")
+        tk.Label(ttl_frame, textvariable=self._ttl_label_var,
+                 bg="#F0F0F0", width=4, anchor="w").pack(side="left", padx=(6, 0))
+        tk.Label(tab_ui, anchor="w", justify="left", fg="#666",
+                 text="临时标签缓存超时自动清理，超时前重启可恢复").grid(
+            row=row, column=1, sticky="se", **pad)
+        row += 1
+
         self.autostart_var = tk.BooleanVar(value=cfg.autostart)
         self.toast_var = tk.BooleanVar(value=cfg.toast_append)
         self.register_md_var = tk.BooleanVar(value=cfg.register_md)
@@ -1564,6 +1584,7 @@ class SettingsDialog(tk.Toplevel):
         d["draft_calc"] = self.draft_calc_var.get()
         d["tree_position"] = self.tree_pos_var.get()
         d["float_alpha"] = round(self.alpha_scale.get() / 100.0, 2)
+        d["temp_ttl_days"] = int(self.ttl_scale.get())
         try:
             d["preview_w"] = int(self.preview_w.get())
         except ValueError:
@@ -1667,6 +1688,116 @@ class QuickNoteApp(tk.Tk):
             self.after(1000, self._init_draft_tab)
         # 启动外部文件打开队列轮询（多实例 IPC）
         self.after(1000, self._poll_open_queue)
+        # 恢复临时标签缓存（带 TTL 清理）
+        self.after(600, self._restore_temp_cache)
+
+    # ---------------- 临时标签缓存（文件名 + Everything 定位）
+
+    def _restore_temp_cache(self):
+        """启动时恢复 temp_cache：清理超期条目，为有效条目创建灰色标签"""
+        cache = getattr(self.cfg, "temp_cache", {}) or {}
+        if not cache:
+            return
+        ttl_days = getattr(self.cfg, "temp_ttl_days", 7)
+        now = datetime.now()
+        cutoff = now - timedelta(days=ttl_days)
+        cleaned = {}
+        dirty = False
+        for name, entry in list(cache.items()):
+            saved_str = entry.get("saved", "")
+            try:
+                saved = datetime.strptime(saved_str, "%Y-%m-%d %H:%M")
+            except ValueError:
+                dirty = True
+                continue
+            if saved < cutoff:
+                dirty = True  # 超期，丢弃
+                continue
+            cleaned[name] = entry
+        if dirty:
+            self.cfg.data["temp_cache"] = cleaned
+            self.cfg.save()
+        if not cleaned:
+            return
+        for name, entry in cleaned.items():
+            key = f"temp_cache|{name}"
+            frame = ttk.Frame(self.nb)
+            text = tk.Text(frame, wrap=self._wrap_mode(), undo=True,
+                           font=self._mono, bg="#F5F5F0", padx=6, pady=4)
+            vsb = ttk.Scrollbar(frame, orient="vertical", command=text.yview)
+            ln = LineNumberBar(frame, text, font=self._mono)
+            text.configure(yscrollcommand=lambda *a: (vsb.set(*a), ln.redraw()))
+            ln.grid(row=0, column=0, sticky="ns")
+            text.grid(row=0, column=1, sticky="nsew")
+            vsb.grid(row=0, column=2, sticky="ns")
+            frame.rowconfigure(0, weight=1)
+            frame.columnconfigure(1, weight=1)
+            text.insert("1.0", f"文件未在当前路径 — 点击查找\n上次保存: {entry['saved']}\n文件名: {name}")
+            text.configure(state="disabled")
+            st = TabState(frame, text, "temp", key, name)
+            st.custom_label = f"[缓存] {name}"
+            self.tabs[key] = st
+            self.nb.add(frame, text=self._tab_label(st))
+            # 点击灰色标签 → Everything 搜索
+            def _find_and_open(e, _name=name, _key=key, _st=st):
+                ev = self._load_everything_dll()
+                if not ev:
+                    self.set_status("Everything DLL 未加载")
+                    return
+                import ctypes
+                ev.Everything_SetMatchPath(True)
+                ev.Everything_SetRequestFlags(0x00000004)
+                ev.Everything_SetSearchW(_name)
+                if not ev.Everything_QueryW(True):
+                    self.set_status(f"未找到文件: {_name}")
+                    return
+                n = ev.Everything_GetNumResults()
+                if n == 0:
+                    self.set_status(f"未找到文件: {_name}")
+                    return
+                # 找到第一个匹配，打开
+                buf = ctypes.create_unicode_buffer(260)
+                ev.Everything_GetResultFullPathNameW(0, buf, 260)
+                fullpath = buf.value
+                if fullpath and os.path.isfile(fullpath):
+                    # 关闭缓存标签，用文件内容替换
+                    self._open_external_file(fullpath)
+                    self._close_tab_quiet(key)
+                else:
+                    self.set_status(f"路径无效: {_name}")
+            frame.bind("<Button-1>", _find_and_open)
+            text.bind("<Button-1>", lambda e, _name=name, _key=key, _st=st: _find_and_open(e))
+        self.set_status(f"已恢复 {len(cleaned)} 个临时标签缓存")
+
+    def _close_tab_quiet(self, key):
+        """静默关闭标签（不询问保存）"""
+        st = self.tabs.pop(key, None)
+        if not st:
+            return
+        self.nb.forget(st.frame)
+        st.text.destroy()
+        st.frame.destroy()
+        self._refresh_temp_tree()
+        self._update_empty_hint()
+
+    def _open_external_file(self, fullpath):
+        """打开外部文件为新标签（不在托管目录内）"""
+        if fullpath.startswith(os.path.abspath(self.local.root)) if self.local else False:
+            rel = os.path.relpath(fullpath, self.local.root).replace("\\", "/")
+            self._open_file("local", rel)
+            return
+        name = os.path.basename(fullpath)
+        try:
+            with open(fullpath, "r", encoding="utf-8") as f:
+                content = f.read()
+        except Exception:
+            content = ""
+        self._create_temp_tab(content)
+        st = self.current_tab()
+        if st:
+            st.name = name
+            idx = self.nb.index(st.frame)
+            self.nb.tab(idx, text=self._tab_label(st))
 
     # ---------------- 图标/托盘
 
@@ -1832,7 +1963,7 @@ class QuickNoteApp(tk.Tk):
         menubar.add_cascade(label="视图", menu=m_view)
         m_help = tk.Menu(menubar, tearoff=0)
         m_help.add_command(label="关于", command=lambda: messagebox.showinfo(
-            "关于", "QuickNote 2.1.1\n本地/WebDAV 双栈速记工具\n"
+            "关于", "QuickNote 2.1.2\n本地/WebDAV 双栈速记工具\n"
             "全局热键呼出快捷追加窗口，预填选中文本+来源，确认后追加\n"
             "追加目标: 文件树右键 → 设为追加目标"))
         menubar.add_cascade(label="帮助", menu=m_help)
@@ -3188,7 +3319,13 @@ class QuickNoteApp(tk.Tk):
             else:
                 with open(path, "w", encoding="utf-8") as f:
                     f.write(full)
-                self.set_status(f"已保存为 {os.path.basename(path)}")
+                # 存到 temp_cache（文件名 + 时间戳），供重启后定位
+                fname = os.path.basename(path)
+                cache = getattr(self.cfg, "temp_cache", {}) or {}
+                cache[fname] = {"saved": datetime.now().strftime("%Y-%m-%d %H:%M")}
+                self.cfg.data["temp_cache"] = cache
+                self.cfg.save()
+                self.set_status(f"已保存为 {fname}（重启后可通过 Everything 定位）")
         except Exception as e:
             messagebox.showerror("保存", str(e), parent=self)
 
