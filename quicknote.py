@@ -1832,7 +1832,7 @@ class QuickNoteApp(tk.Tk):
         menubar.add_cascade(label="视图", menu=m_view)
         m_help = tk.Menu(menubar, tearoff=0)
         m_help.add_command(label="关于", command=lambda: messagebox.showinfo(
-            "关于", "QuickNote 1.6\n本地/WebDAV 双栈速记工具\n"
+            "关于", "QuickNote 2.1.1\n本地/WebDAV 双栈速记工具\n"
             "全局热键呼出快捷追加窗口，预填选中文本+来源，确认后追加\n"
             "追加目标: 文件树右键 → 设为追加目标"))
         menubar.add_cascade(label="帮助", menu=m_help)
@@ -1843,8 +1843,8 @@ class QuickNoteApp(tk.Tk):
 
     def _toggle_word_wrap(self):
         """切换自动换行：更新所有标签的 Text wrap 模式"""
-        mode = self._wrap_mode()
         self.cfg.data["word_wrap"] = self._wrap_var.get()
+        mode = self._wrap_mode()
         for st in self.tabs.values():
             try:
                 st.text.configure(wrap=mode)
