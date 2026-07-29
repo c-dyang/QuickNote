@@ -264,6 +264,7 @@ class Config:
         "md_autocomplete": True, # Markdown 自动补全（成对符号+列表延续）
         "draft_calc": True,      # 草稿行内计算（= 前缀表达式求值）
         "tree_position": "left", # 文件树位置: "left"=左侧, "right"=右侧
+        "window_alpha": 1.0,    # 窗口透明度: 0.1(几乎全透明) ~ 1.0(完全不透明)
     }
 
     def __init__(self, data=None):
@@ -1340,6 +1341,23 @@ class SettingsDialog(tk.Toplevel):
             row=row, column=1, sticky="se", **pad)
         row += 1
 
+        _add_ui("窗口透明度:")
+        alpha_frame = tk.Frame(tab_ui, bg="#F0F0F0")
+        alpha_frame.grid(row=row, column=1, sticky="w", **pad)
+        self.alpha_scale = tk.Scale(alpha_frame, from_=10, to=100,
+            orient="horizontal", length=200, showvalue=False,
+            bg="#F0F0F0", troughcolor="#D0D0D0",
+            command=lambda v: self._alpha_label_var.set(f"{int(float(v))}%"))
+        self.alpha_scale.pack(side="left")
+        self.alpha_scale.set(int(float(getattr(cfg, "window_alpha", 1.0)) * 100))
+        self._alpha_label_var = tk.StringVar(
+            value=f"{int(float(getattr(cfg, 'window_alpha', 1.0)) * 100)}%")
+        tk.Label(alpha_frame, textvariable=self._alpha_label_var,
+                 bg="#F0F0F0", width=4, anchor="w").pack(side="left", padx=(6, 0))
+        tk.Label(tab_ui, anchor="w", justify="left", fg="#666",
+                 text="即时生效").grid(row=row, column=1, sticky="se", **pad)
+        row += 1
+
         self.autostart_var = tk.BooleanVar(value=cfg.autostart)
         self.toast_var = tk.BooleanVar(value=cfg.toast_append)
         self.register_md_var = tk.BooleanVar(value=cfg.register_md)
@@ -1545,6 +1563,10 @@ class SettingsDialog(tk.Toplevel):
         d["md_autocomplete"] = self.md_ac_var.get()
         d["draft_calc"] = self.draft_calc_var.get()
         d["tree_position"] = self.tree_pos_var.get()
+        d["window_alpha"] = round(self.alpha_scale.get() / 100.0, 2)
+        # 即时应用透明度（非悬浮模式下）
+        if not getattr(self.app, "_float_hidden", False):
+            self.app.attributes("-alpha", d["window_alpha"])
         try:
             d["preview_w"] = int(self.preview_w.get())
         except ValueError:
@@ -1608,8 +1630,9 @@ class QuickNoteApp(tk.Tk):
         w, h = 1024, 660
         x, y = (sw - w) // 2, (sh - h) // 2 - 30
         self.geometry(f"{w}x{h}+{x}+{y}")
-        self.minsize(800, 500)
+        # 取消最小窗口限制，用户可自由缩放
         self.cfg = Config.load()
+        self.attributes("-alpha", float(getattr(self.cfg, "window_alpha", 1.0)))
         self.local = None
         self.wd = None
         self.tabs = {}               # tab_key -> TabState
@@ -3354,7 +3377,7 @@ class QuickNoteApp(tk.Tk):
         else:
             # ── 退出悬浮模式 ──
             self.attributes("-topmost", False)
-            self.attributes("-alpha", 1.0)
+            self.attributes("-alpha", float(getattr(self.cfg, "window_alpha", 1.0)))
             if self.cfg.tree_position == "right":
                 self._main.add(self._left, weight=0)
             else:
