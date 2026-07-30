@@ -1690,6 +1690,8 @@ class QuickNoteApp(tk.Tk):
         self.after(1000, self._poll_open_queue)
         # 恢复临时标签缓存（带 TTL 清理）
         self.after(600, self._restore_temp_cache)
+        # 恢复退出时自动保存的临时标签（data/__unsaved_*.md）
+        self.after(900, self._restore_unsaved)
 
     # ---------------- 临时标签缓存（文件名 + Everything 定位）
 
@@ -1768,6 +1770,68 @@ class QuickNoteApp(tk.Tk):
             frame.bind("<Button-1>", _find_and_open)
             text.bind("<Button-1>", lambda e, _name=name, _key=key, _st=st: _find_and_open(e))
         self.set_status(f"已恢复 {len(cleaned)} 个临时标签缓存")
+
+    def _restore_unsaved(self):
+        """启动时扫描 data/__unsaved_*.md，恢复退出时自动保存的临时标签"""
+        import glob, re
+        datadir = data_dir()
+        pat = re.compile(r'__unsaved_(\d{8}_\d{6})_(.+)\.md$')
+        candidates = []
+        for f in glob.glob(os.path.join(datadir, '__unsaved_*.md')):
+            m = pat.match(os.path.basename(f))
+            if m:
+                candidates.append((f, m.group(1), m.group(2)))
+        if not candidates:
+            return
+        # 按时间戳排序（旧的先恢复，最新的标签最后获得焦点）
+        candidates.sort(key=lambda x: x[1])
+        for filepath, ts_str, name in candidates:
+            try:
+                with open(filepath, "r", encoding="utf-8") as f:
+                    content = f.read()
+            except Exception:
+                content = ""
+            if not content.strip():
+                # 空文件不恢复，直接删
+                try:
+                    os.remove(filepath)
+                except Exception:
+                    pass
+                continue
+            self._create_temp_tab(content)
+            st = self.tabs.get(f"temp|{self._scratch_seq}")
+            if st:
+                # 文件名中的 _ 可能是原始就有的（name 里的 / 和 \ 已被替换），原样用
+                st.name = name
+                # 显示友好的恢复标识
+                try:
+                    dt = datetime.strptime(ts_str, "%Y%m%d_%H%M%S")
+                    label = f"[恢复] {name} ({dt.strftime('%m-%d %H:%M')})"
+                except ValueError:
+                    label = f"[恢复] {name}"
+                st.custom_label = label
+                self._update_tab_label(st)
+            # 恢复完成，删除源文件
+            try:
+                os.remove(filepath)
+            except Exception:
+                pass
+        count = len(candidates)
+        self.set_status(f"已恢复 {count} 个未保存的临时标签")
+
+    def _save_to_unsaved(self, st):
+        """将单个 temp 标签内容写入 data/__unsaved_*.md 缓冲区"""
+        content = st.text.get("1.0", "end-1c").strip()
+        if not content:
+            return
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        name = (st.custom_label or st.name).replace("/", "_").replace("\\", "_")
+        path = os.path.join(data_dir(), f"__unsaved_{ts}_{name}.md")
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(st.text.get("1.0", "end-1c"))
+        except Exception:
+            pass
 
     def _close_tab_quiet(self, key):
         """静默关闭标签（不询问保存）"""
@@ -1895,16 +1959,7 @@ class QuickNoteApp(tk.Tk):
         self._save_scratch()
         for key, st in list(self.tabs.items()):
             if st.kind == "temp":
-                content = st.text.get("1.0", "end-1c").strip()
-                if content:
-                    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-                    name = (st.custom_label or st.name).replace("/", "_").replace("\\", "_")
-                    path = os.path.join(data_dir(), f"__unsaved_{ts}_{name}.md")
-                    try:
-                        with open(path, "w", encoding="utf-8") as f:
-                            f.write(st.text.get("1.0", "end-1c"))
-                    except Exception:
-                        pass
+                self._save_to_unsaved(st)
         self._stop_hotkey()
         if self.tray:
             try:
@@ -2959,6 +3014,8 @@ class QuickNoteApp(tk.Tk):
                 self._scratch_save_as(key)
                 if key not in self.tabs:  # 已转为本地标签（key 被替换）
                     return
+        # 关闭前自动保存到缓冲区（data/__unsaved_*.md），确保内容不丢失
+        self._save_to_unsaved(st)
         # 清理
         self.nb.forget(st.frame)
         del self.tabs[key]
