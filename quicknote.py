@@ -1721,59 +1721,33 @@ class QuickNoteApp(tk.Tk):
             self.cfg.save()
         if not cleaned:
             return
-        for name, entry in cleaned.items():
-            self._add_cache_entry(name, entry["saved"])
         self.set_status(f"已恢复 {len(cleaned)} 个临时标签缓存")
-
-    def _add_cache_entry(self, name, saved_at):
-        """添加一个临时缓存条目到标签栏（灰底不可编辑，点击用 Everything 搜索打开）"""
-        key = f"temp_cache|{name}"
-        if key in self.tabs:
-            return  # 已存在
-        frame = ttk.Frame(self.nb)
-        text = tk.Text(frame, wrap=self._wrap_mode(), undo=True,
-                       font=self._mono, bg="#F5F5F0", padx=6, pady=4)
-        vsb = ttk.Scrollbar(frame, orient="vertical", command=text.yview)
-        ln = LineNumberBar(frame, text, font=self._mono)
-        text.configure(yscrollcommand=lambda *a: (vsb.set(*a), ln.redraw()))
-        ln.grid(row=0, column=0, sticky="ns")
-        text.grid(row=0, column=1, sticky="nsew")
-        vsb.grid(row=0, column=2, sticky="ns")
-        frame.rowconfigure(0, weight=1)
-        frame.columnconfigure(1, weight=1)
-        text.insert("1.0", f"文件未在当前路径 — 点击查找\n上次保存: {saved_at}\n文件名: {name}")
-        text.configure(state="disabled")
-        st = TabState(frame, text, "temp", key, name)
-        st.custom_label = f"[缓存] {name}"
-        self.tabs[key] = st
-        self.nb.add(frame, text=self._tab_label(st))
-        def _find_and_open(e, _name=name, _key=key):
-            ev = self._load_everything_dll()
-            if not ev:
-                self.set_status("Everything DLL 未加载")
-                return
-            import ctypes
-            ev.Everything_SetMatchPath(True)
-            ev.Everything_SetRequestFlags(0x00000004)
-            ev.Everything_SetSearchW(_name)
-            if not ev.Everything_QueryW(True):
-                self.set_status(f"未找到文件: {_name}")
-                return
-            n = ev.Everything_GetNumResults()
-            if n == 0:
-                self.set_status(f"未找到文件: {_name}")
-                return
-            buf = ctypes.create_unicode_buffer(260)
-            ev.Everything_GetResultFullPathNameW(0, buf, 260)
-            fullpath = buf.value
-            if fullpath and os.path.isfile(fullpath):
-                self._open_external_file(fullpath)
-                self._close_tab_quiet(key)
-            else:
-                self.set_status(f"路径无效: {_name}")
-        frame.bind("<Button-1>", _find_and_open)
-        text.bind("<Button-1>", lambda e, _name=name, _key=key: _find_and_open(e))
         self._refresh_temp_tree()
+
+    def _ev_search_and_open(self, name):
+        """Everything DLL 搜索文件名 → 找到第一个匹配 → 打开为新标签"""
+        ev = self._load_everything_dll()
+        if not ev:
+            self.set_status("Everything DLL 未加载")
+            return
+        import ctypes
+        ev.Everything_SetMatchPath(True)
+        ev.Everything_SetRequestFlags(0x00000004)
+        ev.Everything_SetSearchW(name)
+        if not ev.Everything_QueryW(True):
+            self.set_status(f"未找到文件: {name}")
+            return
+        n = ev.Everything_GetNumResults()
+        if n == 0:
+            self.set_status(f"未找到文件: {name}")
+            return
+        buf = ctypes.create_unicode_buffer(260)
+        ev.Everything_GetResultFullPathNameW(0, buf, 260)
+        fullpath = buf.value
+        if fullpath and os.path.isfile(fullpath):
+            self._open_external_file(fullpath)
+        else:
+            self.set_status(f"路径无效: {name}")
 
     def _restore_unsaved(self):
         """启动时扫描 data/__unsaved_*.md，恢复退出时自动保存的临时标签"""
@@ -2344,23 +2318,32 @@ class QuickNoteApp(tk.Tk):
         self._refresh_temp_tree()
 
     def _refresh_temp_tree(self):
-        """刷新临时标签根节点（显示所有 kind=temp 的标签）"""
-        # 删掉旧的临时标签子节点（如果根节点存在）
+        """刷新临时标签根节点（活跃 temp 标签 + temp_cache 缓存条目）"""
+        # 清空旧的临时标签子节点
         if self.tree.exists("T|"):
             for child in list(self.tree.get_children("T|")):
                 self.tree.delete(child)
-            if not any(st.kind == "temp" for st in self.tabs.values()):
-                self.tree.delete("T|")  # 无临时标签时移除根节点
-                return
-        else:
-            if not any(st.kind == "temp" for st in self.tabs.values()):
-                return  # 无临时标签，无需创建
-            self.tree.insert("", "end", iid="T|", text="  📝 临时标签", open=True, tags=("root_node",))
+        has_any = False
+        # ① 活跃 temp 标签（正在打开的临时便签）
         for key, st in self.tabs.items():
             if st.kind == "temp":
-                iid = f"T|{st.rel}"
+                if not self.tree.exists("T|"):
+                    self.tree.insert("", "end", iid="T|", text="  📝 临时标签", open=True, tags=("root_node",))
+                iid = f"T|{key}"
                 label = st.custom_label or st.name
                 self.tree.insert("T|", "end", iid=iid, text=f"    {label}", tags=("temp_file",))
+                has_any = True
+        # ② temp_cache 缓存条目（已保存到库外的文件记录）
+        cache = getattr(self.cfg, "temp_cache", {}) or {}
+        for name in cache:
+            if not self.tree.exists("T|"):
+                self.tree.insert("", "end", iid="T|", text="  📝 临时标签", open=True, tags=("root_node",))
+            iid = f"T|cache|{name}"
+            self.tree.insert("T|", "end", iid=iid, text=f"    [缓存] {name}", tags=("temp_cache",))
+            has_any = True
+        # 无任何条目时移除根节点
+        if not has_any and self.tree.exists("T|"):
+            self.tree.delete("T|")
 
     def _populate(self, iid):
         kind, rel = self._node_key(iid)
@@ -2398,10 +2381,12 @@ class QuickNoteApp(tk.Tk):
         """记录最近一次点击的节点 IID，临时标签节点切换到对应标签"""
         iid = self.tree.identify_row(event.y)
         self._last_tree_click_iid = iid
-        # 点击临时标签节点 → 切换标签
+        # 点击临时标签节点 → 切换标签（缓存条目不响应单击）
         if iid and iid.startswith("T|"):
-            key = iid[2:]
-            st = self.tabs.get(key)
+            sub = iid[2:]
+            if sub.startswith("cache|"):
+                return "break"  # 缓存条目等双击
+            st = self.tabs.get(sub)
             if st:
                 self.nb.select(st.frame)
             return "break"
@@ -2428,6 +2413,16 @@ class QuickNoteApp(tk.Tk):
                 return  # 目录由 <<TreeviewOpen>> → on_tree_open 处理
             kind, rel = self._node_key(iid)
             if not rel:
+                return
+            # 临时树条目：缓存条目走 EV 搜索，活跃标签切换
+            if kind == "T":
+                if rel.startswith("cache|"):
+                    name = rel[6:]  # 去掉 "cache|" 前缀
+                    self._ev_search_and_open(name)
+                else:
+                    st = self.tabs.get(rel)
+                    if st:
+                        self.nb.select(st.frame)
                 return
             name = self.tree.item(iid, "text")
             self.open_file(kind, rel, name)
@@ -3379,7 +3374,7 @@ class QuickNoteApp(tk.Tk):
                 st.text.unbind("<<Modified>>")
                 st.text.bind("<<Modified>>", lambda e, k=new_key: self._on_modified(k))
             else:
-                # 保存到库外：写文件 → 关闭旧临时标签 → 以文件方式打开 → 建立缓存条目
+                # 保存到库外：写文件 → 关旧标签 → 以文件方式打开 → 刷新树
                 with open(path, "w", encoding="utf-8") as f:
                     f.write(full)
                 fname = os.path.basename(path)
@@ -3395,8 +3390,8 @@ class QuickNoteApp(tk.Tk):
                 st.frame.destroy()
                 # 以文件方式打开新标签（脱离临时状态）
                 self._open_external_file(path)
-                # 在临时树中创建缓存条目（灰底，点击 Everything 搜索）
-                self._add_cache_entry(fname, saved_at)
+                # 刷新临时树（_refresh_temp_tree 从 temp_cache 读取缓存条目）
+                self._refresh_temp_tree()
                 self.set_status(f"已保存为 {fname}")
         except Exception as e:
             messagebox.showerror("保存", str(e), parent=self)
