@@ -3014,8 +3014,9 @@ class QuickNoteApp(tk.Tk):
                 self._scratch_save_as(key)
                 if key not in self.tabs:  # 已转为本地标签（key 被替换）
                     return
-        # 关闭前自动保存到缓冲区（data/__unsaved_*.md），确保内容不丢失
-        self._save_to_unsaved(st)
+        # 关闭前自动保存到缓冲区（仅未保存的内容，已显式保存的不重复备份）
+        if st.dirty:
+            self._save_to_unsaved(st)
         # 清理
         self.nb.forget(st.frame)
         del self.tabs[key]
