@@ -1962,7 +1962,7 @@ class QuickNoteApp(tk.Tk):
         # 非正式标签：静默保存（不弹窗）
         self._save_scratch()
         for key, st in list(self.tabs.items()):
-            if st.kind == "temp":
+            if st.kind == "temp" and st.dirty:
                 self._save_to_unsaved(st)
         self._stop_hotkey()
         if self.tray:
