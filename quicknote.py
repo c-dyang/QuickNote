@@ -3319,8 +3319,13 @@ class QuickNoteApp(tk.Tk):
             else:
                 with open(path, "w", encoding="utf-8") as f:
                     f.write(full)
-                # 存到 temp_cache（文件名 + 时间戳），供重启后定位
+                # 更新标签：跳转到保存后的文件名，清除脏标记
                 fname = os.path.basename(path)
+                st.name = fname
+                st.dirty = False
+                st.text.edit_modified(False)
+                self.nb.tab(st.frame, text=self._tab_label(st))
+                # 存到 temp_cache（文件名 + 时间戳），供重启后定位
                 cache = getattr(self.cfg, "temp_cache", {}) or {}
                 cache[fname] = {"saved": datetime.now().strftime("%Y-%m-%d %H:%M")}
                 self.cfg.data["temp_cache"] = cache
