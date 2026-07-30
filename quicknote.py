@@ -1749,6 +1749,16 @@ class QuickNoteApp(tk.Tk):
         else:
             self.set_status(f"路径无效: {name}")
 
+    def _del_cache_entry(self, name):
+        """从 temp_cache 配置中删除一条缓存记录并刷新树"""
+        cache = getattr(self.cfg, "temp_cache", {}) or {}
+        if name in cache:
+            del cache[name]
+            self.cfg.data["temp_cache"] = cache
+            self.cfg.save()
+            self._refresh_temp_tree()
+            self.set_status(f"已删除缓存记录: {name}")
+
     def _restore_unsaved(self):
         """启动时扫描 data/__unsaved_*.md，恢复退出时自动保存的临时标签"""
         import glob, re
@@ -2436,8 +2446,16 @@ class QuickNoteApp(tk.Tk):
         self.tree.selection_set(iid)
         self.tree.focus(iid)
         kind, rel = self._node_key(iid)
-        # 临时标签：只需切换到对应标签，无右键菜单
+        # 临时标签：缓存条目有右键菜单，活跃标签无
         if kind == "T":
+            if rel.startswith("cache|"):
+                name = rel[6:]
+                menu = tk.Menu(self, tearoff=0)
+                menu.add_command(label="打开定位",
+                                 command=lambda n=name: self._ev_search_and_open(n))
+                menu.add_command(label="删除缓存记录",
+                                 command=lambda n=name: self._del_cache_entry(n))
+                menu.tk_popup(event.x_root, event.y_root)
             return
         backend = self._backend_of(kind)
         if not backend:
