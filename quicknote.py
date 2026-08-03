@@ -2886,7 +2886,12 @@ class QuickNoteApp(tk.Tk):
         text_widget.bind("<KeyPress-Return>", self._md_on_enter, add="+")
 
     def _draft_calc_on_enter(self, event):
-        """草稿行内计算：= 前缀行回车时求值并替换为 '= expr = result'"""
+        """草稿行内计算：= 前缀行回车时求值并替换为 '= expr = result'。
+
+        支持修改已形成算式后重算：行已是 '= expr = result' 形式时，提取
+        原始 expr 重新求值并覆盖旧结果（第二个 = 只可能是结果分隔符，
+        因为求值器 AST 白名单不含比较运算符）。
+        """
         if not self.cfg.draft_calc:
             return
         text = event.widget
@@ -2904,6 +2909,19 @@ class QuickNoteApp(tk.Tk):
         expr = line[1:].strip()  # 取第一个 = 之后的内容
         if not expr:
             return
+        # 已计算结果行（'expr = result'）：取左半边表达式重新计算
+        parts = expr.rsplit("=", 1)
+        if len(parts) == 2:
+            cand, rest = parts[0].strip(), parts[1].strip().lower()
+            is_result = rest in ("inf", "-inf", "+inf", "nan")
+            if not is_result:
+                try:
+                    float(rest)
+                    is_result = True
+                except ValueError:
+                    pass
+            if is_result and cand:
+                expr = cand
         global _last_ans
         try:
             # 支持 ^ 作为幂运算符，支持 ans 变量引用上次结果

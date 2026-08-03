@@ -57,11 +57,16 @@ FileAppend text, "*"
 ; ── 浏览器 URL 提取（匿名 geturl.ahk 改编，零依赖 COM 直调 UIA）──
 try {
     hWnd := WinGetID("A")
+    if !hWnd || !WinExist("ahk_id " hWnd)
+        throw Error("hwnd invalid")
     winClass := WinGetClass("A")
     isBrowser := (winClass ~= "Chrome_WidgetWin|MozillaWindowClass|MozillaDialogClass")
     ; 部分应用（微信/QQ内置浏览器）也用 Chrome_WidgetWin，排除
-    procName := WinGetProcessName("A")
-    if isBrowser && !(procName ~= "i)^(WeChat|QQ|TIM|Feishu|DingTalk|Teams)")
+    ; 用 WinGetPID + ProcessGetName 替代 WinGetProcessName（Chrome 沙箱窗口触发 AHK 内核级
+    ; Invalid memory read/write，官方已知问题）；ProcessGetName 对失效 PID 返回空串不崩溃
+    pid := WinGetPID("A")
+    procName := pid ? ProcessGetName(pid) : ""
+    if isBrowser && procName && !(procName ~= "i)^(WeChat|QQ|TIM|Feishu|DingTalk|Teams)")
         url := _GetBrowserUrl(hWnd, winClass)
 } catch {
     url := ""
@@ -90,47 +95,50 @@ _GetBrowserUrl(hWnd, winClass) {
     UIA_ValueValuePropertyId := 30045
 
     IUIAutomation := ComObject("{FF48DBA4-60EF-4201-AA87-54103EEF594E}", "{30CBE57D-D9D0-452A-AB13-7AC5AC4825EE}")
-    eRoot := ComValue(13, 0)
-    HRESULT := ComCall(6, IUIAutomation, "Ptr", hWnd, "Ptr*", eRoot)
+    ; 用整数变量接收 Ptr* 输出，再 ComValue 包装（官方推荐：包装器自动释放，避免
+    ; 手动 ObjRelease 与包装器析构造成双重释放）
+    pRoot := 0
+    HRESULT := ComCall(6, IUIAutomation, "Ptr", hWnd, "Ptr*", &pRoot)
     if (HRESULT != S_OK)
         throw Error("IUIAutomation::ElementFromHandle()", -1, HRESULT)
+    eRoot := ComValue(13, pRoot)
 
     url := ""
 
     ; ---- Firefox: 直接找 Edit 控件 ----
     if (winClass ~= "Mozilla") {
         cond := _MakeCtrlCond(IUIAutomation, UIA_ControlTypePropertyId, UIA_EditControlTypeId)
-        eFirst := ComValue(13, 0)
-        HRESULT := ComCall(5, eRoot, "UInt", TreeScope_Descendants, "Ptr", cond, "Ptr*", eFirst)
-        if (HRESULT == S_OK) {
+        pFirst := 0
+        HRESULT := ComCall(5, eRoot, "UInt", TreeScope_Descendants, "Ptr", cond, "Ptr*", &pFirst)
+        if (HRESULT == S_OK && pFirst) {
+            eFirst := ComValue(13, pFirst)
             url := _GetValueFromElem(eFirst)
-            ObjRelease(eFirst.Ptr)
         }
     } else {
         ; ---- Chromium(Chrome/Edge): 先试 Document（活跃窗口）----
         dCond := _MakeCtrlCond(IUIAutomation, UIA_ControlTypePropertyId, UIA_DocumentControlTypeId)
-        eDoc := ComValue(13, 0)
-        HR := ComCall(5, eRoot, "UInt", TreeScope_Descendants, "Ptr", dCond, "Ptr*", eDoc)
-        if (HR == S_OK) {
+        pDoc := 0
+        HR := ComCall(5, eRoot, "UInt", TreeScope_Descendants, "Ptr", dCond, "Ptr*", &pDoc)
+        if (HR == S_OK && pDoc) {
+            eDoc := ComValue(13, pDoc)
             url := _GetValueFromElem(eDoc)
-            ObjRelease(eDoc.Ptr)
         }
         ; ---- 兜底: ToolBar → Edit（Edge 常见、Chrome 非活跃窗口也走这）----
         if (!url || !(url ~= "^\w+://")) {
             tbCond := _MakeCtrlCond(IUIAutomation, UIA_ControlTypePropertyId, UIA_ToolBarControlTypeId)
-            eTB := ComValue(13, 0)
-            HR := ComCall(5, eRoot, "UInt", TreeScope_Descendants, "Ptr", tbCond, "Ptr*", eTB)
-            if (HR == S_OK) {
+            pTB := 0
+            HR := ComCall(5, eRoot, "UInt", TreeScope_Descendants, "Ptr", tbCond, "Ptr*", &pTB)
+            if (HR == S_OK && pTB) {
+                eTB := ComValue(13, pTB)
                 editCond := _MakeCtrlCond(IUIAutomation, UIA_ControlTypePropertyId, UIA_EditControlTypeId)
-                eEdit := ComValue(13, 0)
-                HR := ComCall(5, eTB, "UInt", TreeScope_Descendants, "Ptr", editCond, "Ptr*", eEdit)
-                if (HR == S_OK) {
+                pEdit := 0
+                HR := ComCall(5, eTB, "UInt", TreeScope_Descendants, "Ptr", editCond, "Ptr*", &pEdit)
+                if (HR == S_OK && pEdit) {
+                    eEdit := ComValue(13, pEdit)
                     tbUrl := _GetValueFromElem(eEdit)
                     if (tbUrl && tbUrl ~= "^\w+://")
                         url := tbUrl
-                    ObjRelease(eEdit.Ptr)
                 }
-                ObjRelease(eTB.Ptr)
             }
         }
         ; ---- Edge URL 修复：部分场景少了 http://  ----
@@ -142,25 +150,24 @@ _GetBrowserUrl(hWnd, winClass) {
         }
     }
 
-    ObjRelease(eRoot.Ptr)
     return url
 }
 
-; 辅助：创建 ControlType 属性条件
+; 辅助：创建 ControlType 属性条件（整数接收 + ComValue 包装，自动释放）
 _MakeCtrlCond(IUIAutomation, propId, ctrlTypeId) {
     S_OK := 0
     value := Buffer(8 + 2 * A_PtrSize, 0)
     NumPut("UShort", 3, value, 0)
     NumPut("Ptr", ctrlTypeId, value, 8)
-    condition := ComValue(13, 0)
+    pCond := 0
     if (A_PtrSize = 8) {
-        HR := ComCall(23, IUIAutomation, "UInt", propId, "Ptr", value, "Ptr*", condition)
+        HR := ComCall(23, IUIAutomation, "UInt", propId, "Ptr", value, "Ptr*", &pCond)
     } else {
-        HR := ComCall(23, IUIAutomation, "UInt", propId, "UInt64", NumGet(value, 0, "UInt64"), "UInt64", NumGet(value, 8, "UInt64"), "Ptr*", condition)
+        HR := ComCall(23, IUIAutomation, "UInt", propId, "UInt64", NumGet(value, 0, "UInt64"), "UInt64", NumGet(value, 8, "UInt64"), "Ptr*", &pCond)
     }
     if (HR != S_OK)
         throw Error("CreatePropertyCondition()", -1, HR)
-    return condition
+    return ComValue(13, pCond)
 }
 
 ; 辅助：从 UIA 元素读取 Value 属性
