@@ -1,0 +1,609 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<!-- 卡P：面板由 NavigateToString 加载（origin=about:blank），相对 fetch 解析不出来。
+     固定一个虚拟 origin，让 /api/panel/* 落到 WebView2 的 WebResourceRequested 上；
+     该 origin 永远不会真联网（请求被 C# 侧 PanelApiBridge 就地应答）。 -->
+<base href="https://quicknote.invalid/">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>日历</title>
+<style>
+  :root{
+    --bg:#fbfbfc;
+    --fg:#1b1b1f;
+    --muted:#8a8a94;
+    --line:#e4e4ea;
+    --hover:#ededf2;
+    --chip:#f1f2f6;
+    --accent:#2f6fed;
+    --accent-fg:#ffffff;
+    --err:#d64545;
+  }
+  @media (prefers-color-scheme: dark){
+    :root{
+      --bg:#1b1b1f;
+      --fg:#e9e9ee;
+      --muted:#8e8e99;
+      --line:#2c2c33;
+      --hover:#26262c;
+      --chip:#242429;
+      --accent:#4d8bf7;
+      --accent-fg:#0c0c10;
+      --err:#f07171;
+    }
+  }
+
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0;background:transparent}
+  body{
+    display:flex;
+    justify-content:center;
+    align-items:flex-start;
+    font-family:"Segoe UI","Microsoft YaHei",system-ui,-apple-system,sans-serif;
+    font-size:13px;
+    line-height:1.45;
+    color:var(--fg);
+  }
+
+  #panel{
+    width:360px;
+    max-height:560px;
+    display:flex;
+    flex-direction:column;
+    background:var(--bg);
+    border:1px solid var(--line);
+    border-radius:12px;
+    overflow:hidden;
+    box-shadow:0 10px 30px rgba(0,0,0,.16);
+  }
+
+  /* ---------- 头部 ---------- */
+  .hd{
+    display:flex;
+    align-items:center;
+    gap:6px;
+    padding:8px 10px 4px;
+  }
+  .nav{display:flex;align-items:center;gap:2px;flex:1 1 auto;min-width:0}
+  .title{
+    font-size:15px;
+    font-weight:600;
+    letter-spacing:.2px;
+    min-width:100px;
+    text-align:center;
+    white-space:nowrap;
+  }
+  .navbtn{
+    width:24px;height:24px;
+    padding:0;
+    border:0;
+    border-radius:6px;
+    background:transparent;
+    color:var(--muted);
+    font-family:inherit;
+    font-size:16px;
+    line-height:1;
+    cursor:pointer;
+    transition:background .12s, color .12s;
+  }
+  .navbtn:hover{background:var(--hover);color:var(--fg)}
+  .todaybtn{
+    flex:0 0 auto;
+    border:1px solid var(--line);
+    border-radius:7px;
+    background:transparent;
+    color:var(--fg);
+    font-family:inherit;
+    font-size:13px;
+    padding:3px 9px;
+    cursor:pointer;
+    transition:background .12s;
+  }
+  .todaybtn:hover{background:var(--hover)}
+
+  /* ---------- 星期行 + 42 格点阵 ---------- */
+  .wk{
+    display:grid;
+    grid-template-columns:repeat(7,1fr);
+    gap:2px;
+    padding:2px 12px 4px;
+    color:var(--muted);
+    font-size:13px;
+    text-align:center;
+  }
+  .grid{
+    display:grid;
+    grid-template-columns:repeat(7,1fr);
+    gap:2px;
+    padding:0 12px 6px;
+  }
+  .day{
+    position:relative;
+    height:38px;
+    display:flex;
+    flex-direction:column;
+    align-items:center;
+    justify-content:center;
+    gap:3px;
+    padding:0;
+    border:0;
+    border-radius:8px;
+    background:transparent;
+    color:var(--fg);
+    font-family:inherit;
+    font-size:13px;
+    line-height:1;
+    cursor:pointer;
+    transition:background .12s, color .12s;
+  }
+  .day:hover{background:var(--hover)}
+  .day.out{color:var(--muted);opacity:.5}
+  .day.today{box-shadow:inset 0 0 0 1.5px var(--accent)}
+  .day.sel{background:var(--accent);color:var(--accent-fg);box-shadow:none}
+  .day .num{font-variant-numeric:tabular-nums}
+  .dots{display:flex;align-items:center;justify-content:center;gap:3px;height:4px}
+  .dot{
+    display:block;
+    width:4px;height:4px;
+    border-radius:50%;
+    background:var(--accent);
+  }
+  .day.out .dot{opacity:.55}
+  .day.sel .dot{background:var(--accent-fg)}
+
+  /* ---------- 当日区 ---------- */
+  .part{
+    display:flex;
+    flex-direction:column;
+    gap:4px;
+    min-height:0;
+    padding:6px 12px 10px;
+    border-top:1px solid var(--line);
+  }
+  .daylabel{color:var(--muted);font-size:13px;padding:2px 2px 0}
+  .list{
+    flex:1 1 auto;
+    min-height:52px;
+    max-height:164px;
+    overflow-y:auto;
+    display:flex;
+    flex-direction:column;
+    gap:2px;
+    padding:2px 2px 2px 0;
+  }
+  .ev{
+    display:flex;
+    align-items:baseline;
+    gap:8px;
+    padding:5px 7px;
+    border-radius:7px;
+    background:var(--chip);
+  }
+  .ev .t{
+    flex:0 0 auto;
+    min-width:38px;
+    color:var(--accent);
+    font-size:13px;
+    font-variant-numeric:tabular-nums;
+  }
+  .ev .s{font-size:13px;word-break:break-word}
+  .empty{color:var(--muted);font-size:13px;text-align:center;padding:14px 4px}
+
+  .compose{display:flex;gap:6px;margin-top:2px}
+  #q{
+    flex:1 1 auto;
+    min-width:0;
+    padding:7px 9px;
+    border:1px solid var(--line);
+    border-radius:8px;
+    background:var(--bg);
+    color:var(--fg);
+    font-family:inherit;
+    font-size:13px;
+    outline:none;
+    transition:border-color .12s, background .12s;
+  }
+  #q::placeholder{color:var(--muted)}
+  #q:focus{border-color:var(--accent)}
+  #q.bad{border-color:var(--err);background:rgba(214,69,69,.08)}
+  #add{
+    flex:0 0 auto;
+    padding:7px 13px;
+    border:0;
+    border-radius:8px;
+    background:var(--accent);
+    color:var(--accent-fg);
+    font-family:inherit;
+    font-size:13px;
+    cursor:pointer;
+    transition:filter .12s;
+  }
+  #add:hover{filter:brightness(1.06)}
+  #add:active{filter:brightness(.94)}
+
+  @keyframes pop{from{transform:scale(.96);opacity:.4}to{transform:scale(1);opacity:1}}
+  .ev{animation:pop .14s ease-out}
+</style>
+</head>
+<body>
+<div id="panel">
+  <header class="hd">
+    <div class="nav">
+      <button id="prev" class="navbtn" type="button" aria-label="上一月">‹</button>
+      <div id="title" class="title">—</div>
+      <button id="next" class="navbtn" type="button" aria-label="下一月">›</button>
+    </div>
+    <button id="todayBtn" class="todaybtn" type="button">今天</button>
+  </header>
+
+  <div class="wk">
+    <span>日</span><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span>
+  </div>
+
+  <div id="grid" class="grid"></div>
+
+  <section class="part">
+    <div id="daylabel" class="daylabel"></div>
+    <div id="list" class="list"></div>
+    <div class="compose">
+      <input id="q" type="text" placeholder="记一条…" autocomplete="off" spellcheck="false">
+      <button id="add" type="button">记</button>
+    </div>
+  </section>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  /* 7 列 × 6 行 = 42 格，固定网格，不随月份伸缩 */
+  var CELLS = 42;
+
+  var gridEl = document.getElementById('grid');
+  var titleEl = document.getElementById('title');
+  var listEl = document.getElementById('list');
+  var labelEl = document.getElementById('daylabel');
+  var qEl = document.getElementById('q');
+  var panelEl = document.getElementById('panel');
+
+  var S = {
+    y: 0,
+    m: 0,
+    today: '',
+    sel: '',
+    events: [],
+    dots: {},
+    calendars: [],
+    /* 卡P：configured=false 时后端会带一句 hint，空列表那行改显示它 */
+    configured: true,
+    hint: ''
+  };
+
+  var busy = false;
+
+  function pad2(n) { return n < 10 ? '0' + n : '' + n; }
+  function ymd(y, m, d) { return y + '-' + pad2(m + 1) + '-' + pad2(d); }
+  function dim(y, m) { return new Date(y, m + 1, 0).getDate(); }
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      if (c === '&') return '&amp;';
+      if (c === '<') return '&lt;';
+      if (c === '>') return '&gt;';
+      if (c === '"') return '&quot;';
+      return '&#39;';
+    });
+  }
+
+  function renderGrid() {
+    titleEl.textContent = S.y + '年' + (S.m + 1) + '月';
+
+    var lead = new Date(S.y, S.m, 1).getDay();
+    var total = dim(S.y, S.m);
+    var parts = [];
+
+    for (var i = 0; i < CELLS; i++) {
+      var offset = i - lead + 1;
+      var cY = S.y, cM = S.m, cD = offset, out = false;
+
+      if (offset < 1) {
+        cM = S.m - 1;
+        if (cM < 0) { cM = 11; cY--; }
+        cD = dim(cY, cM) + offset;
+        out = true;
+      } else if (offset > total) {
+        cM = S.m + 1;
+        if (cM > 11) { cM = 0; cY++; }
+        cD = offset - total;
+        out = true;
+      }
+
+      var ds = ymd(cY, cM, cD);
+      var n = S.dots[ds] || 0;
+      if (n > 3) n = 3;               /* 超过 3 条只画 3 个点 */
+
+      var dots = '';
+      for (var k = 0; k < n; k++) dots += '<i class="dot"></i>';
+
+      parts.push(
+        '<button class="day" type="button" data-date="' + ds + '" data-out="' + (out ? 1 : 0) + '">' +
+          '<span class="num">' + cD + '</span>' +
+          '<span class="dots">' + dots + '</span>' +
+        '</button>'
+      );
+    }
+
+    gridEl.innerHTML = parts.join('');
+
+    var cells = gridEl.querySelectorAll('.day');
+    for (var j = 0; j < cells.length; j++) {
+      var el = cells[j];
+      var d = el.getAttribute('data-date');
+      if (el.getAttribute('data-out') === '1') el.classList.add('out');
+      if (d === S.today) el.classList.add('today');
+      if (d === S.sel) el.classList.add('sel');
+    }
+  }
+
+  function labelOf(ds) {
+    if (!ds) return '';
+    var p = ds.split('-');
+    var wd = new Date(+p[0], +p[1] - 1, +p[2]).getDay();
+    return (+p[1]) + '月' + (+p[2]) + '日 周' + '日一二三四五六'.charAt(wd);
+  }
+
+  function renderList() {
+    labelEl.textContent = labelOf(S.sel);
+
+    var items = [];
+    for (var i = 0; i < S.events.length; i++) {
+      if (S.events[i] && S.events[i].date === S.sel) items.push(S.events[i]);
+    }
+    items.sort(function (a, b) {
+      var aa = a.allDay ? 0 : 1, bb = b.allDay ? 0 : 1;
+      if (aa !== bb) return aa - bb;
+      return String(a.start || '').localeCompare(String(b.start || ''));
+    });
+
+    if (!items.length) {
+      /* 卡P：后端未配置（journal_dir 空）时把空态换成一句可照做的提示；有事件时行为不变 */
+      var empty = (S.configured === false && S.hint) ? S.hint : '这一天还没有安排';
+      listEl.innerHTML = '<div class="empty">' + esc(empty) + '</div>';
+      return;
+    }
+
+    var html = '';
+    for (var j = 0; j < items.length; j++) {
+      var e = items[j];
+      var t = e.allDay ? '全天' : (e.start || '—');
+      html += '<div class="ev" data-uid="' + esc(e.uid || '') + '" data-path="' + esc(e.path || '') + '"><span class="t">' + esc(t) + '</span>' +
+              '<span class="s">' + esc(e.summary) + '</span></div>';
+    }
+    listEl.innerHTML = html;
+  }
+
+  /* 2026-11-28：点一条事件 → 请求宿主打开对应 md（bridge 用 uid / path 解析） */
+  function openEvent(uid, path) {
+    if (!uid && !path) return;
+    try {
+      fetch('/api/panel/open', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ uid: uid || '', path: path || '' })
+      });
+    } catch (err) {}
+  }
+
+  function select(ds, focus) {
+    S.sel = ds;
+    renderGrid();
+    renderList();
+    if (focus !== false) {
+      try { qEl.focus(); } catch (err) {}
+    }
+  }
+
+  function rangeOf(y, m) {
+    return { from: ymd(y, m, 1), to: ymd(y, m, dim(y, m)) };
+  }
+
+  /* 启动 / 换月：读不到数据就静默降级为空白月历 */
+  /* 吃一份 bootstrap 数据（缓存与网络共用） */
+  function applyBootstrap(data) {
+    if (!data) return;
+    if (typeof data.today === 'string' && data.today) S.today = data.today;
+    S.events = Array.isArray(data.events) ? data.events : [];
+    S.dots = (data.dots && typeof data.dots === 'object') ? data.dots : {};
+    S.calendars = Array.isArray(data.calendars) ? data.calendars : [];
+    S.configured = data.configured !== false;
+    S.hint = (typeof data.hint === 'string') ? data.hint : '';
+    renderGrid();
+    renderList();
+  }
+
+  function load() {
+    var r = rangeOf(S.y, S.m);
+    try {
+      /* 2026-11-28：先读缓存立刻出画面（stale-while-revalidate），再拉网络数据覆盖 */
+      fetch('/api/panel/bootstrap?from=' + r.from + '&to=' + r.to + '&cached=1')
+        .then(function (res) { return res.ok ? res.json() : null; })
+        .then(function (cached) {
+          if (cached && cached.events && cached.events.length) {
+            applyBootstrap(cached);
+          }
+        })
+        .catch(function () {})
+        .then(function () {
+          return fetch('/api/panel/bootstrap?from=' + r.from + '&to=' + r.to);
+        })
+        .then(function (res) {
+          if (!res || !res.ok) throw new Error('bad response');
+          return res.json();
+        })
+        .then(function (data) { applyBootstrap(data); })
+        .catch(function () { /* 静默：不 alert，不白屏 */ });
+    } catch (err) { /* 静默 */ }
+  }
+
+  function shift(delta) {
+    var m = S.m + delta, y = S.y;
+    if (m < 0) { m = 11; y--; } else if (m > 11) { m = 0; y++; }
+    S.y = y;
+    S.m = m;
+    renderGrid();
+    renderList();
+    load();
+  }
+
+  function goToday() {
+    var p = (S.today || '').split('-');
+    if (p.length !== 3) return;
+    var ty = +p[0], tm = +p[1] - 1;
+    var moved = (ty !== S.y || tm !== S.m);
+    if (moved) { S.y = ty; S.m = tm; }
+    select(S.today);
+    if (moved) load();
+  }
+
+  function flashBad() {
+    qEl.classList.add('bad');
+    setTimeout(function () { qEl.classList.remove('bad'); }, 900);
+  }
+
+  function appendLocal(payload, summary, uid) {
+    S.events.push({
+      uid: uid || ('local-' + Date.now()),
+      calendarId: payload.calendarId,
+      summary: summary,
+      date: payload.date,
+      allDay: true,
+      start: null
+    });
+    S.dots[payload.date] = (S.dots[payload.date] || 0) + 1;
+  }
+
+  function submit() {
+    var text = (qEl.value || '').trim();
+    if (!text || busy || !S.sel) return;
+
+    var cal = (S.calendars[0] && S.calendars[0].id) ? S.calendars[0].id : 'ai';
+    var payload = {
+      calendarId: cal,
+      summary: text,
+      date: S.sel,
+      allDay: true,
+      start: null
+    };
+
+    busy = true;
+    try {
+      fetch('/api/panel/event', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      })
+        .then(function (res) { return res.json(); })
+        .then(function (out) {
+          busy = false;
+          if (!out || out.ok !== true) throw new Error('rejected');
+          appendLocal(payload, text, out.uid);
+          renderGrid();
+          renderList();
+          qEl.value = '';
+          try { qEl.focus(); } catch (err) {}
+        })
+        .catch(function () {
+          busy = false;
+          flashBad();
+        });
+    } catch (err) {
+      busy = false;
+      flashBad();
+    }
+  }
+
+  /* 关闭：先 window.close()，无效再走 WebView2 postMessage 兜底 */
+  function requestClose() {
+    var closed = false;
+    try {
+      window.close();
+      closed = !!window.closed;
+    } catch (err) {
+      closed = false;
+    }
+    if (closed) return;
+
+    var wv = window.chrome && window.chrome.webview;
+    if (wv && typeof wv.postMessage === 'function') {
+      try { wv.postMessage({ type: 'close' }); } catch (err) {}
+    }
+  }
+
+  function bind() {
+    listEl.addEventListener('click', function (e) {
+    var el = e.target;
+    while (el && el !== listEl && !(el.className && String(el.className).indexOf('ev') >= 0)) el = el.parentNode;
+    if (el && el !== listEl) openEvent(el.getAttribute('data-uid'), el.getAttribute('data-path'));
+  });
+
+  gridEl.addEventListener('click', function (e) {
+      var el = e.target && e.target.closest ? e.target.closest('.day') : null;
+      if (!el) return;
+      var ds = el.getAttribute('data-date');
+      if (!ds) return;
+
+      var p = ds.split('-');
+      var moved = (+p[0] !== S.y || (+p[1] - 1) !== S.m);
+      if (moved) { S.y = +p[0]; S.m = +p[1] - 1; }
+
+      select(ds);
+      if (moved) load();
+    });
+
+    document.getElementById('prev').addEventListener('click', function () { shift(-1); });
+    document.getElementById('next').addEventListener('click', function () { shift(1); });
+    document.getElementById('todayBtn').addEventListener('click', goToday);
+    document.getElementById('add').addEventListener('click', submit);
+
+    qEl.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        submit();
+      }
+    });
+
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        requestClose();
+      }
+    });
+
+    document.addEventListener('pointerdown', function (e) {
+      if (!panelEl.contains(e.target)) requestClose();
+    }, true);
+  }
+
+  function boot() {
+    var now = new Date();
+    S.y = now.getFullYear();
+    S.m = now.getMonth();
+    S.today = ymd(S.y, S.m, now.getDate());
+    S.sel = S.today;
+
+    renderGrid();
+    renderList();
+    bind();
+    load();
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', boot);
+  } else {
+    boot();
+  }
+})();
+</script>
+</body>
+</html>

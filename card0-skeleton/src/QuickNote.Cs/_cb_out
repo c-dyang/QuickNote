@@ -1,0 +1,36 @@
+{
+  "local_root": "C:/Users/HTPC/Documents",
+  "webdav": {
+    "url": "http://192.168.0.13:5005",
+    "user": "driveto",
+    "password": "Cq19960117",
+    "root": "Webdavmini/Notes"
+  },
+  "append_targets": [
+    { "name": "默认", "type": "local", "path": "notes/inbox.md" }
+  ],
+  "append_target": { "type": "", "path": "" },
+  "template": "────────── %date% %time% ──────────\n%content%%meta%",
+  "hotkey": "ctrl+alt+q",
+  "wake_hotkey": "ctrl+alt+f1",
+  "preview_hotkey": "ctrl+p",
+  "float_hotkey": "ctrl+shift+t",
+  "search_hotkey": "ctrl+shift+f",
+  "panel_hotkey": "ctrl+alt+c",
+  "toast_append": true,
+  "autostart": false,
+  "preview_w": 540,
+  "preview_h": 700,
+  "register_md": false,
+  "word_wrap": true,
+  "md_autocomplete": true,
+  "draft_calc": true,
+  "tree_position": "left",
+  "float_alpha": 0.88,
+  "temp_ttl_days": 7,
+  "font_size": 14,
+  "software_render": true,
+  "theme": "light",
+  "auto_software_render": true,
+  "temp_cache": {}
+}
