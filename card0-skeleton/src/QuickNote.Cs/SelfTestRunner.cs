@@ -4739,28 +4739,39 @@ namespace QuickNote.Cs
                 bool emptyOk = false;
                 try
                 {
+                    // 2026-11-28（用户纠正后改判据）：永久草稿是**常驻且不可关闭**的标签，
+                    // 所以「零标签空态」在正常路径下已不可达。这里改为验证新不变量：
+                    //   ① 关闭其它标签后草稿仍在；② 关草稿被拒绝；③ 有草稿时空态不显示；
+                    //   ④ 空态文案仍含三个快捷键（空态机制本身没坏）。
                     foreach (TabDocument d in new List<TabDocument>(window.EditorPane.Manager.Documents))
                     {
+                        if (d != null && d.IsDraft) continue;      // 草稿不参与关闭
                         await window.EditorPane.Manager.CloseAsync(d).ConfigureAwait(true);
                     }
 
+                    TabDocument draftDoc = window.EditorPane.Manager.Draft;
+                    bool draftSurvives = draftDoc != null;
+                    bool draftCloseRejected = false;
+                    if (draftDoc != null)
+                    {
+                        draftCloseRejected = !await window.EditorPane.Manager.CloseAsync(draftDoc).ConfigureAwait(true);
+                    }
+
                     window.RefreshEmptyState();
-                    bool visibleWhenZero = window.EmptyStateVisible;
                     string hint = window.EmptyStateText;
                     bool hintHasKeys = hint.IndexOf("Ctrl+N", StringComparison.Ordinal) >= 0
                                        && hint.IndexOf("Ctrl+O", StringComparison.Ordinal) >= 0
                                        && hint.IndexOf("Ctrl+Shift+F", StringComparison.Ordinal) >= 0;
+                    bool hiddenWithDraft = !window.EmptyStateVisible;
 
-                    openedDoc = await window.EditorPane.Manager.OpenAsync(store, "inbox.md").ConfigureAwait(true);
-                    window.RefreshEmptyState();
-                    bool hiddenWithTab = !window.EmptyStateVisible;
-
-                    emptyOk = visibleWhenZero && hiddenWithTab && hintHasKeys;
-                    Say("UI empty-state ok=" + Bool(emptyOk) + " visible_when_zero=" + Bool(visibleWhenZero));
+                    emptyOk = draftSurvives && draftCloseRejected && hiddenWithDraft && hintHasKeys;
+                    Say("UI empty-state ok=" + Bool(emptyOk)
+                        + " draft=" + Bool(draftSurvives) + " close_rejected=" + Bool(draftCloseRejected)
+                        + " hidden=" + Bool(hiddenWithDraft));
                     if (!emptyOk)
                     {
-                        Log.Error("empty-state 实际: zero=" + visibleWhenZero + " hidden=" + hiddenWithTab
-                                  + " hint='" + hint + "'");
+                        Log.Error("empty-state 实际: draft=" + draftSurvives + " rejected=" + draftCloseRejected
+                                  + " hidden=" + hiddenWithDraft + " hint='" + hint + "'");
                     }
                 }
                 catch (Exception ex) { Log.Error("empty-state 异常：" + ex); }

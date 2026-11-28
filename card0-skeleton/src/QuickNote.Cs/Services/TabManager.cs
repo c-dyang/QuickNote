@@ -264,6 +264,37 @@ namespace QuickNote.Cs.Services
             return doc;
         }
 
+        /// <summary>
+        /// 2026-11-28（用户纠正）：永久草稿标签。py 版是「开软件固定显示草稿、且不可关闭」，
+        /// C# 重写时只保留了创建、没保留这两条约束。
+        /// </summary>
+        public TabDocument Draft
+        {
+            get { return Documents.FirstOrDefault(d => d != null && d.IsDraft); }
+        }
+
+        /// <summary>把草稿标签选中并显示（启动收尾 / 关闭其他 之后调用）。</summary>
+        public void SelectDraft()
+        {
+            TabDocument doc = Draft;
+            if (doc == null || doc.Item == null) return;
+            try
+            {
+                Host.SelectedItem = doc.Item;
+                doc.Editor.Focus();
+            }
+            catch (Exception ex) { Log.Warn("TabManager：选中草稿失败 " + ex.Message); }
+        }
+
+        /// <summary>没有草稿就补一个（防御：任何路径把标签清空后仍保证有草稿）。</summary>
+        public TabDocument EnsureDraft()
+        {
+            TabDocument doc = Draft;
+            if (doc != null) return doc;
+            Log.Warn("TabManager：检测到没有草稿标签，补建一个");
+            return NewDraft(null);
+        }
+
         // ---------------------------------------------------------------- B1 永久草稿落盘
 
         /// <summary>草稿落盘路径：<c>&lt;data&gt;\__scratch.md</c>。</summary>
@@ -694,6 +725,16 @@ namespace QuickNote.Cs.Services
         public async Task<bool> CloseAsync(TabDocument doc)
         {
             if (doc == null || !_items.Contains(doc.Item)) return false;
+
+            // 2026-11-28（用户纠正）：**草稿不可关闭** —— py 版就有的特性，C# 重写时漏了。
+            // 草稿是唯一常驻标签（IsDraft），关掉就等于「草稿丢了」，一律拒绝并给提示。
+            // 所有关闭入口（Ctrl+W / 双击标签 / 右键「关闭」「关闭其他」）都汇聚到这里，一处挡全。
+            if (doc.IsDraft)
+            {
+                Report("草稿不可关闭（常驻标签）");
+                Log.Info("TabManager：拒绝关闭草稿标签");
+                return false;
+            }
 
             if (doc.Editor.IsDirty)
             {

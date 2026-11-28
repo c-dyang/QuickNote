@@ -1988,6 +1988,10 @@ namespace QuickNote.Cs
                 SetStatus("已恢复 " + restored + " 个未保存的临时标签");
                 Log.Info("EditorWindow：已恢复 " + restored + " 个未保存标签");
             }
+
+            // 2026-11-28（用户纠正）：py 版行为 = 开软件**固定显示草稿**。
+            // 回收临时标签会把选中项挪走，这里收尾再选回草稿。
+            EditorPane.Manager.SelectDraft();
         }
 
         /// <summary>
