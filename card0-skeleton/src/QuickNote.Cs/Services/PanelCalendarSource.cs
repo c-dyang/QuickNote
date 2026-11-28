@@ -123,12 +123,18 @@ namespace QuickNote.Cs.Services
                 };
 
                 bool mdExists = uid.Length > 0 && mdUids.Contains(uid);
-                if (!mdExists)
+
+                // 2026-11-28（真机反馈）：日历事件的 md 路径本来就写在 DESCRIPTION 里
+                // （TryCreateCalendarEventAsync 写的是 "QuickNote md: <path>"），以前只拿它判
+                // mdExists、**没有落到 item.Path**，于是面板点日历条目永远「条目没有 md 路径」。
+                // 这里把解析出的路径直接塞进 item，点击即可打开。
+                string descriptionPath;
+                if (PimBinding.TryGetMdPath(ev.Description, _dir, out descriptionPath))
                 {
-                    string mdPath;
-                    if (PimBinding.TryGetMdPath(ev.Description, _dir, out mdPath))
+                    item.Path = descriptionPath;
+                    if (!mdExists)
                     {
-                        mdExists = await MdFileExistsAsync(mdPath).ConfigureAwait(true);
+                        mdExists = await MdFileExistsAsync(descriptionPath).ConfigureAwait(true);
                     }
                 }
 
