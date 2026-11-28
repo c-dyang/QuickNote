@@ -62,7 +62,7 @@ namespace QuickNote.Cs.Services
         /// 2026-11-28：面板改成 WPF 原生绘制后，数据源由宿主注入（不再走 HTTP bridge）。
         /// 每次显示面板前调用一次 —— 配置可能已经变了。
         /// </summary>
-        internal void AttachPanelSource(QuickNote.Cs.Services.IPanelEventSource source, string kind, Action<string> openMd)
+        internal void AttachPanelSource(QuickNote.Cs.Services.IPanelEventSource source, string kind, Action<string, string> openMd)
         {
             try
             {

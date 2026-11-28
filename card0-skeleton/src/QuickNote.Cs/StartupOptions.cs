@@ -9,6 +9,12 @@ namespace QuickNote.Cs
     internal sealed class StartupOptions
     {
         public bool SelfTest { get; private set; }
+
+        /// <summary>
+        /// --mem-probe：内存探针（2026-11-28 加）。不显示交互，按固定序列
+        /// 「启动 → 开预览 → 关预览 → 开面板 → 关面板」各打一次内存快照后退出。
+        /// </summary>
+        public bool MemProbe { get; private set; }
         public string PanelPath { get; private set; }
         public bool DpiDiag { get; private set; }
         /// <summary>--selftest 的附加段：编辑器主窗口骨架的 UI 自检（块1）。</summary>
@@ -114,6 +120,7 @@ namespace QuickNote.Cs
                 string lower = a.ToLowerInvariant();
 
                 if (lower == "--selftest") { opts.SelfTest = true; continue; }
+            if (lower == "--mem-probe") { opts.MemProbe = true; continue; }
                 if (lower == "--dpi-diag") { opts.DpiDiag = true; continue; }
                 if (lower == "--ui") { opts.Ui = true; continue; }
                 if (lower == "--autostart") { opts.Autostart = true; continue; }

@@ -32,8 +32,12 @@ namespace QuickNote.Cs.Views
         private PanelQueryResult _data;
         private readonly Dictionary<string, DayCell> _cells = new Dictionary<string, DayCell>(StringComparer.Ordinal);
 
-        /// <summary>点击条目要打开 md 时回调宿主（参数：md 路径，可为 WebDAV URL 或本地路径）。</summary>
-        internal Action<string> OpenMdRequested { get; set; }
+        /// <summary>
+        /// 点击条目要打开 md 时回调宿主。
+        /// 2026-11-28：改成 (backend, relPath) 两参 —— 后端可能是 local 或 webdav，
+        /// 宿主按 backend 选对应 store 打开；只传字符串会让远端 md 打不开（旧 bug）。
+        /// </summary>
+        internal Action<string, string> OpenMdRequested { get; set; }
 
         /// <summary>条目所属源（用于填 Path/uid 调试）。</summary>
         internal string SourceKind { get; set; }
@@ -341,22 +345,23 @@ namespace QuickNote.Cs.Views
             var item = btn == null ? null : btn.Tag as PanelEventItem;
             if (item == null) return;
 
-            string target = item.Path;
-            if (string.IsNullOrWhiteSpace(target))
+            string rel = string.IsNullOrWhiteSpace(item.RelPath) ? item.Path : item.RelPath;
+            if (string.IsNullOrWhiteSpace(rel))
             {
                 Log.Info("日历面板：条目没有 md 路径，忽略 uid=" + (item.Uid ?? "?") + " summary=" + (item.Summary ?? "?"));
                 return;
             }
 
-            Action<string> open = OpenMdRequested;
+            Action<string, string> open = OpenMdRequested;
             if (open == null)
             {
-                Log.Warn("日历面板：宿主未接线 OpenMdRequested，path=" + target);
+                Log.Warn("日历面板：宿主未接线 OpenMdRequested，path=" + rel);
                 return;
             }
 
-            Log.Info("日历面板：打开 md " + target + "（uid=" + (item.Uid ?? "-") + "）");
-            open(target);
+            string backend = string.IsNullOrWhiteSpace(item.Backend) ? "local" : item.Backend;
+            Log.Info("日历面板：打开 md backend=" + backend + " rel=" + rel + "（uid=" + (item.Uid ?? "-") + "）");
+            open(backend, rel);
         }
 
         private async void OnQuickAddClick(object sender, RoutedEventArgs e)

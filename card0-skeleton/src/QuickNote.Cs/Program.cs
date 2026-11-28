@@ -141,7 +141,13 @@ namespace QuickNote.Cs
                 + System.Windows.Media.RenderCapability.Tier.ToString("X") + "）");
 
             // --selftest：不显示主窗口，六段结果全打到 stdout，然后按退出码收场
-            if (opts.SelfTest)
+            // --mem-probe：内存探针（2026-11-28）。跑固定序列、打内存快照、退出，不做交互。
+        if (opts.MemProbe)
+        {
+            return MemProbeRunner.Run(opts);
+        }
+
+        if (opts.SelfTest)
             {
                 int code = SelfTestRunner.Run(opts);
                 Console.Out.Flush();

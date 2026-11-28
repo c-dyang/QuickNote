@@ -31,6 +31,15 @@ namespace QuickNote.Cs.Services
         /// md 源直接填；日历源按 front matter 的 qn-event 反查后填。空 = 这条没有 md。
         /// </summary>
         public string Path { get; set; }
+
+        /// <summary>
+        /// 2026-11-28：md 后端（local / webdav）。点击时按它选 store ——
+        /// 之前只拼本机路径，WebDAV 上的 md 根本打不开。
+        /// </summary>
+        public string Backend { get; set; }
+
+        /// <summary>store 相对路径（如 calendar/2026-11-28-测试.md），与 <see cref="Backend"/> 配对使用。</summary>
+        public string RelPath { get; set; }
     }
 
     /// <summary>面板的日历条目（前端 calendars[]）。</summary>

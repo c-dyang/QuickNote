@@ -102,6 +102,7 @@ namespace QuickNote.Cs.Services
 
         private readonly IFileStore _store;
         private readonly string _dir;
+        private readonly string _backend;   // 2026-11-28：local / webdav —— 点击跳转要按它选 store
         private readonly string _linkBase;
         private readonly bool _dayMode;
         private readonly bool _bodyMode;
@@ -122,6 +123,7 @@ namespace QuickNote.Cs.Services
             if (store == null) throw new ArgumentNullException("store");
             _store = store;
             _dir = NormalizeDir(journalDir);
+            _backend = string.IsNullOrWhiteSpace(backend) ? "local" : backend.Trim().ToLowerInvariant();
             _linkBase = string.IsNullOrWhiteSpace(linkBase) ? null : linkBase.TrimEnd('/');
             // 非法值在配置层已经 Warn 并回落；这里只做防御性判断（不重复刷日志）
             _dayMode = string.Equals((naming ?? string.Empty).Trim(), NamingDay, StringComparison.OrdinalIgnoreCase);
@@ -197,7 +199,7 @@ namespace QuickNote.Cs.Services
                 if (dayMatch.Success)
                 {
                     int before = events.Count;
-                    AddDayEntries(events, text, dateText, mdPath);
+                    AddDayEntries(events, text, dateText, mdPath, _backend);
                     if (events.Count > before) continue;
 
                     // 没有条目小锚（用户手写/别的工具生成）⇒ 按单条兜底，uid 用文件锚
@@ -215,7 +217,9 @@ namespace QuickNote.Cs.Services
                         Date = dateText,
                         AllDay = true,
                         Start = null,
-                        Path = mdPath
+                        Path = mdPath,
+                        Backend = _backend,
+                        RelPath = mdPath
                     });
                     continue;
                 }
@@ -235,7 +239,9 @@ namespace QuickNote.Cs.Services
                     Date = dateText,
                     AllDay = true,
                     Start = null,
-                    Path = mdPath
+                    Path = mdPath,
+                    Backend = _backend,
+                    RelPath = mdPath
                 });
             }
 
@@ -629,7 +635,7 @@ namespace QuickNote.Cs.Services
         /// 卡P2 列表用：把一个 <c>&lt;date&gt;.md</c> 拆成多条事件（按 <c>---</c> 分隔 + 条目小锚定界）。
         /// 没有小锚的块直接跳过（调用方会按单条兜底）。
         /// </summary>
-        private static void AddDayEntries(List<PanelEventItem> events, string text, string dateText, string mdPath)
+        private static void AddDayEntries(List<PanelEventItem> events, string text, string dateText, string mdPath, string backend)
         {
             if (events == null || string.IsNullOrEmpty(text)) return;
 
@@ -657,7 +663,9 @@ namespace QuickNote.Cs.Services
                     Date = dateText,
                     AllDay = true,
                     Start = null,
-                    Path = mdPath
+                    Path = mdPath,
+                    Backend = backend,
+                    RelPath = mdPath
                 });
             }
         }

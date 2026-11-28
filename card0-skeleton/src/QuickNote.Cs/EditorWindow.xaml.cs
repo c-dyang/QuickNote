@@ -1642,6 +1642,26 @@ namespace QuickNote.Cs
         /// 「后端 + 相对路径」查重，但两次投递挤在第一次读盘完成之前时两边都会查不到 ——
         /// 所以这里再压一层 _opening 闸。
         /// </summary>
+        /// <summary>
+        /// 2026-11-28（方案 1）：按 **store + 相对路径** 打开文件，local / webdav 同一套。
+        /// 面板跳 md 用它 —— 传绝对路径给 OpenPath 只适用于本地，远端 md 会被当成本机路径找不到。
+        /// </summary>
+        public void OpenStorePath(IFileStore store, string relPath)
+        {
+            if (store == null || string.IsNullOrWhiteSpace(relPath))
+            {
+                Log.Warn("OpenStorePath：参数为空 store=" + (store == null) + " rel=" + (relPath ?? "<null>"));
+                return;
+            }
+
+            string rel = relPath.Replace('\\', '/').TrimStart('/');
+            string name = Path.GetFileName(rel);
+            string key = store.Root + "|" + rel;
+
+            Log.Info("EditorWindow：OpenStorePath store=" + store.Root + " rel=" + rel);
+            Run(TrackedOpenAsync(store, rel, name, key));
+        }
+
         public void OpenPath(string fullPath)
         {
             // 卡K1 §2：入口与每个出口都打固定 reason —— 用户报「第二次双击没反应」而日志里

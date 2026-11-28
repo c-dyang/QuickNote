@@ -809,10 +809,24 @@ namespace QuickNote.Cs
                 {
                     _web.AttachPanelSource(panelSource,
                         (_config == null ? "?" : (_config.CalendarBackend ?? "?")),
-                        delegate(string path)
+                        delegate(string backend, string relPath)
                         {
-                            if (_editor == null) { Log.Warn("日历面板：主窗未建，忽略 " + path); return; }
-                            _editor.OpenPath(path);
+                            if (_editor == null) { Log.Warn("日历面板：主窗未建，忽略 " + relPath); return; }
+                            // 2026-11-28：按后端分派 —— 远端 md 必须用 RemoteStore 打开，
+                            // 之前统一走 OpenPath(本地绝对路径) 导致 WebDAV 上的 md 打不开。
+                            if (string.Equals(backend, "webdav", StringComparison.OrdinalIgnoreCase))
+                            {
+                                if (_config.RemoteStore == null)
+                                {
+                                    Log.Warn("日历面板：md 在 WebDAV 上但远端未配置，忽略 rel=" + relPath);
+                                    return;
+                                }
+                                _editor.OpenStorePath(_config.RemoteStore, relPath);
+                            }
+                            else
+                            {
+                                _editor.OpenStorePath(_config.LocalStore, relPath);
+                            }
                         });
                 }
                 else

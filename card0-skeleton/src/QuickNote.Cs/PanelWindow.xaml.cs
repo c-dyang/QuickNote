@@ -129,7 +129,7 @@ namespace QuickNote.Cs
         }
 
         /// <summary>装配数据源（由 WebHostService 在每次显示面板前调用）。</summary>
-        internal void AttachSource(QuickNote.Cs.Services.IPanelEventSource source, string kind, Action<string> openMd)
+        internal void AttachSource(QuickNote.Cs.Services.IPanelEventSource source, string kind, Action<string, string> openMd)
         {
             if (PanelView == null) return;
             PanelView.OpenMdRequested = openMd;

@@ -145,13 +145,16 @@ namespace QuickNote.Cs.Services
             // 2026-11-28：日历事件本身没有 md 路径 —— 用 md 侧的 uid→Path 反查补上，
             // 这样面板点日历条目也能直接打开对应 md（以前只能跳 md 源条目）。
             var mdPathByUid = new Dictionary<string, string>(StringComparer.Ordinal);
+            var mdBackendByUid = new Dictionary<string, string>(StringComparer.Ordinal);
             if (mdResult != null && mdResult.Events != null)
             {
                 for (int i = 0; i < mdResult.Events.Count; i++)
                 {
                     PanelEventItem mi = mdResult.Events[i];
-                    if (mi == null || string.IsNullOrEmpty(mi.Uid) || string.IsNullOrEmpty(mi.Path)) continue;
-                    mdPathByUid[mi.Uid] = mi.Path;
+                    if (mi == null || string.IsNullOrEmpty(mi.Uid)) continue;
+                    if (string.IsNullOrEmpty(mi.RelPath) && string.IsNullOrEmpty(mi.Path)) continue;
+                    mdPathByUid[mi.Uid] = string.IsNullOrEmpty(mi.RelPath) ? mi.Path : mi.RelPath;
+                    if (!string.IsNullOrEmpty(mi.Backend)) mdBackendByUid[mi.Uid] = mi.Backend;
                 }
             }
             if (events != null)
@@ -160,8 +163,13 @@ namespace QuickNote.Cs.Services
                 {
                     PanelEventItem ci = events[i];
                     if (ci == null || string.IsNullOrEmpty(ci.Uid)) continue;
-                    string p;
-                    if (mdPathByUid.TryGetValue(ci.Uid, out p)) ci.Path = p;
+                    string p, bk;
+                    if (mdPathByUid.TryGetValue(ci.Uid, out p))
+                    {
+                        ci.Path = p;
+                        ci.RelPath = p;
+                        ci.Backend = mdBackendByUid.TryGetValue(ci.Uid, out bk) ? bk : "local";
+                    }
                 }
             }
 
@@ -181,7 +189,9 @@ namespace QuickNote.Cs.Services
                     AllDay = mdItem.AllDay,
                     Start = mdItem.Start
                 };
-                orphan.Path = mdItem.Path;   // 2026-11-28：orphan 也保住 md 路径，面板可点开
+                orphan.Path = mdItem.Path;
+                orphan.RelPath = string.IsNullOrEmpty(mdItem.RelPath) ? mdItem.Path : mdItem.RelPath;
+                orphan.Backend = mdItem.Backend;   // 2026-11-28：orphan 也保住 md 路径，面板可点开
                 orphan.Binding = PimBinding.TextOf(BindingState.Orphan);
                 events.Add(orphan);
             }
