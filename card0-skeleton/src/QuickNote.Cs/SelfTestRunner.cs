@@ -3216,7 +3216,11 @@ namespace QuickNote.Cs
 
                     bool sizeUnchanged = Math.Abs(window.Width - winW) < 0.001
                                          && Math.Abs(window.Height - winH) < 0.001;
-                    hOk = Math.Abs(maxHeight - 420) < 0.5 && sizeUnchanged;
+                    // 2026-11-28（根因修复后改判据）：停靠列的预览宿主**不许被 preview_h 限高** ——
+                    // 之前断言"MaxHeight 跟随 preview_h"，正是那条错误约定把 bug 固化成了"预期行为"：
+                    // MaxHeight=700 时 WPF 会把受限内容在拉伸单元格里垂直居中，表现成"内容只占中间一段"。
+                    // 现在的正确判据：MaxHeight 必须是无限（由主窗 Grid 行决定高度），且主窗尺寸不被改。
+                    hOk = double.IsPositiveInfinity(maxHeight) && sizeUnchanged;
                     Say("UI cfg-preview-h ok=" + Bool(hOk)
                         + " max=" + maxHeight.ToString("0", CultureInfo.InvariantCulture)
                         + " win=" + winW.ToString("0", CultureInfo.InvariantCulture)

@@ -841,10 +841,20 @@ namespace QuickNote.Cs
             {
                 if (PreviewHost != null)
                 {
-                    // 只限面板自身最大高，不动主窗尺寸；<=0 视为不限制（默认 700 也不会绑定）
-                    PreviewHost.MaxHeight = _config.PreviewH > 0
-                        ? (double)_config.PreviewH
-                        : double.PositiveInfinity;
+                    // 2026-11-28（根因修复）：**停靠列里的预览面板不能用 MaxHeight 限高**。
+                    // preview_h 默认 700，历史上是给"浮动预览窗"用的；但 PreviewHost 现在是主窗第 4 列的
+                    // 停靠宿主 —— 一旦 MaxHeight=700，WPF 的 ArrangeCore 会把被限制后的内容在拉伸单元格里
+                    // **垂直居中**（ComputeAlignmentOffset: (client - ink) / 2），于是视觉上就是
+                    // "白色内容只占中间一段、上下对称露宿主灰"，且宽度完全正常。
+                    // 高度必须由主窗 Grid 行 + 本控件 Stretch 决定，所以这里显式清掉高度约束。
+                    PreviewHost.ClearValue(FrameworkElement.MaxHeightProperty);
+                    PreviewHost.VerticalAlignment = System.Windows.VerticalAlignment.Stretch;
+
+                    // 诊断一行：MaxHeight 与实测高度一起打，便于下次一眼判断"是限高还是别的原因"
+                    Log.Info("预览宿主：MaxHeight=" + PreviewHost.MaxHeight
+                             + " (preview_h=" + (_config == null ? 0 : _config.PreviewH) + " 已忽略)"
+                             + " ActualHeight=" + PreviewHost.ActualHeight.ToString("0.#")
+                             + " DesiredHeight=" + PreviewHost.DesiredSize.Height.ToString("0.#"));
                 }
             }
             catch (Exception ex)
