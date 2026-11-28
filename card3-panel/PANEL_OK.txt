@@ -1,0 +1,3 @@
+VERIFY=16/16
+MOCK=ok
+NOTE=Esc 键与面板外 pointerdown 都调同一个 requestClose()：先 window.close() 并检查 window.closed，若无效再走 window.chrome.webview.postMessage({type:'close'}) 兜底。

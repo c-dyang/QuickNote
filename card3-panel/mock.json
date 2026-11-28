@@ -1,0 +1,26 @@
+{
+  "today": "2026-11-26",
+  "events": [
+    { "uid": "a1", "calendarId": "ai", "summary": "医院复查", "date": "2026-11-27", "allDay": false, "start": "09:00" },
+    { "uid": "a2", "calendarId": "ai", "summary": "交年终材料", "date": "2026-12-05", "allDay": true, "start": null },
+    { "uid": "a3", "calendarId": "ai", "summary": "项目周会", "date": "2026-11-26", "allDay": false, "start": "14:30" },
+    { "uid": "a4", "calendarId": "jfqtfq", "summary": "买牛奶", "date": "2026-11-26", "allDay": true, "start": null },
+    { "uid": "a5", "calendarId": "jfqtfq", "summary": "牙医", "date": "2026-11-12", "allDay": false, "start": "10:15" },
+    { "uid": "a6", "calendarId": "jfqtfq", "summary": "晨跑", "date": "2026-11-05", "allDay": false, "start": "07:00" },
+    { "uid": "a7", "calendarId": "ai", "summary": "提交周报", "date": "2026-11-05", "allDay": true, "start": null },
+    { "uid": "a8", "calendarId": "jfqtfq", "summary": "给妈打电话", "date": "2026-11-05", "allDay": false, "start": "20:00" },
+    { "uid": "a9", "calendarId": "ai", "summary": "月度对账", "date": "2026-11-30", "allDay": false, "start": "16:00" }
+  ],
+  "dots": {
+    "2026-11-05": 3,
+    "2026-11-12": 1,
+    "2026-11-26": 2,
+    "2026-11-27": 1,
+    "2026-11-30": 1,
+    "2026-12-05": 1
+  },
+  "calendars": [
+    { "id": "ai", "name": "AI" },
+    { "id": "jfqtfq", "name": "个人" }
+  ]
+}

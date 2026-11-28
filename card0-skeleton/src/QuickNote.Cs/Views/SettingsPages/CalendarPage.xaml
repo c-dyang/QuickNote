@@ -1,0 +1,126 @@
+<Page x:Class="QuickNote.Cs.Views.SettingsPages.CalendarPage"
+      xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+      Title="日历"
+      Background="Transparent"
+      FontFamily="Microsoft YaHei UI, Segoe UI"
+      UseLayoutRounding="True">
+    <!-- 2026-11-28：日历相关设置从「本地与远端」拆出来独立成页（用户要求 WebDAV 与日历分离）。
+         日历层可以是 none / 本机 / CalDAV，CalDAV 的地址账号密码与 WebDAV 完全独立。 -->
+    <Page.Resources>
+        <Style TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
+        </Style>
+    </Page.Resources>
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <Grid Margin="24,20,24,20" IsSharedSizeScope="True">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" MinWidth="120" SharedSizeGroup="SettingsLabel" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+
+            <TextBlock Grid.Row="0" Grid.ColumnSpan="3" Text="日历"
+                       FontSize="18" FontWeight="SemiBold" Margin="0,0,0,16" />
+
+            <TextBlock Grid.Row="1" Grid.Column="0" Text="日历层:"
+                       VerticalAlignment="Center" Margin="0,0,8,10" />
+            <StackPanel Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Margin="0,0,0,10">
+                <ComboBox x:Name="CalendarBackendBox" VerticalContentAlignment="Center"
+                          ToolTip="calendar_backend：none = 只用 md；local = 本机日历；caldav = CalDAV 服务器">
+                    <ComboBoxItem Content="不启用（none）" />
+                    <ComboBoxItem Content="本机（local）" />
+                    <ComboBoxItem Content="CalDAV（caldav）" />
+                </ComboBox>
+                <TextBlock Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextWrapping="Wrap"
+                           FontSize="12" Margin="0,4,0,0"
+                           Text="不启用：面板只扫 md。本机 / CalDAV：md 仍是内容真源，日历层只补时间与标题；日历不可用时自动退回 md，面板不会变空。" />
+            </StackPanel>
+
+            <TextBlock Grid.Row="2" Grid.Column="0" Text="日历位置:"
+                       VerticalAlignment="Center" Margin="0,0,8,10" />
+            <StackPanel Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" Margin="0,0,0,10">
+                <ComboBox x:Name="CalendarLocationBox" VerticalContentAlignment="Center"
+                          ToolTip="calendar_location：local = 本机日历库；webdav = ICS 放 WebDAV 根下">
+                    <ComboBoxItem Content="本地（local）" />
+                    <ComboBoxItem Content="WebDAV（远端）" />
+                </ComboBox>
+                <TextBlock Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextWrapping="Wrap"
+                           FontSize="12" Margin="0,4,0,0"
+                           Text="只在「日历层 = 本机」时生效。本地：ICS 放「本地根目录/日历目录」；WebDAV：同一套 ICS 放「WebDAV 根/日历目录」，跨设备共享（沿用「本地与远端」页里的 WebDAV 连接）。" />
+            </StackPanel>
+
+            <TextBlock Grid.Row="3" Grid.Column="0" Text="日历目录:"
+                       VerticalAlignment="Center" Margin="0,0,8,10" />
+            <StackPanel Grid.Row="3" Grid.Column="1" Grid.ColumnSpan="2" Margin="0,0,0,10">
+                <TextBox x:Name="CalendarDirBox" VerticalContentAlignment="Center"
+                         ToolTip="calendar_dir：相对本地根/WebDAV 根的目录名，默认 calendar" />
+                <TextBlock Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextWrapping="Wrap"
+                           FontSize="12" Margin="0,4,0,0"
+                           Text="相对本地根（或 WebDAV 根）的目录，默认 calendar；其下每个子目录是一个日历，事件一文件一个 .ics。" />
+            </StackPanel>
+
+            <!-- 2026-11-28：日历选择 = 「连上 → 拉可用列表 → 勾选同步 → 选默认添加」，
+                 不再是手填 calendar_id（用户提的正确模型）。 -->
+            <TextBlock Grid.Row="4" Grid.Column="0" Text="同步的日历:"
+                       VerticalAlignment="Center" Margin="0,0,8,10" />
+            <StackPanel Grid.Row="4" Grid.Column="1" Grid.ColumnSpan="2" Margin="0,0,0,10">
+                <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                    <Button x:Name="FetchCalendarsButton" Content="连接并拉取日历列表" Height="32" Padding="12,0"
+                            Click="OnFetchCalendarsClick" />
+                    <TextBlock x:Name="CalendarsStatusText" VerticalAlignment="Center" Margin="10,0,0,0"
+                               FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                               Text="尚未拉取（先填上面的连接三键）" />
+                </StackPanel>
+                <Border BorderThickness="1" CornerRadius="4" MinHeight="120" MaxHeight="220"
+                        BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
+                        Background="{DynamicResource ControlFillColorDefaultBrush}">
+                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                        <StackPanel x:Name="CalendarListPanel" Margin="6" />
+                    </ScrollViewer>
+                </Border>
+                <TextBlock Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextWrapping="Wrap"
+                           FontSize="12" Margin="0,4,0,0"
+                           Text="左勾选 = 这段日历参与同步（面板里显示它的事件）；右侧单选 = 新建事件的默认日历。都不勾 = 只用 md。" />
+                <TextBox x:Name="CalendarIdBox" Visibility="Collapsed" />
+            </StackPanel>
+
+            <TextBlock Grid.Row="5" Grid.ColumnSpan="3" Text="CalDAV 连接（与 WebDAV 分开配）"
+                       FontSize="14" FontWeight="SemiBold" Margin="0,10,0,8" />
+
+            <TextBlock Grid.Row="6" Grid.Column="0" Text="CalDAV 地址:"
+                       VerticalAlignment="Center" Margin="0,0,8,10" />
+            <StackPanel Grid.Row="6" Grid.Column="1" Grid.ColumnSpan="2" Margin="0,0,0,10">
+                <TextBox x:Name="CalDavUrlBox" VerticalContentAlignment="Center"
+                         ToolTip="caldav.url：例如 http://192.168.0.13:5000/caldav.php/423cdy/" />
+                <TextBlock Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextWrapping="Wrap"
+                           FontSize="12" Margin="0,4,0,0"
+                           Text="只在「日历层 = CalDAV」时用。留空 = 回落到「本地与远端」页的 WebDAV 地址（兼容旧配置）。注意 5000=CalDAV、5005=WebDAV，别填反。" />
+            </StackPanel>
+
+            <TextBlock Grid.Row="7" Grid.Column="0" Text="CalDAV 账号:"
+                       VerticalAlignment="Center" Margin="0,0,8,10" />
+            <TextBox x:Name="CalDavUserBox" Grid.Row="7" Grid.Column="1" Grid.ColumnSpan="2"
+                     Margin="0,0,0,10" VerticalContentAlignment="Center"
+                     ToolTip="caldav.user：CalDAV 账号（DSM 账号，如 423cdy）" />
+
+            <TextBlock Grid.Row="8" Grid.Column="0" Text="CalDAV 密码:"
+                       VerticalAlignment="Center" Margin="0,0,8,10" />
+            <PasswordBox x:Name="CalDavPasswordBox" Grid.Row="8" Grid.Column="1" Grid.ColumnSpan="2"
+                         Margin="0,0,0,10" VerticalContentAlignment="Center"
+                         ToolTip="caldav.password：CalDAV 口令（与 WebDAV 口令通常不同）" />
+        </Grid>
+    </ScrollViewer>
+</Page>

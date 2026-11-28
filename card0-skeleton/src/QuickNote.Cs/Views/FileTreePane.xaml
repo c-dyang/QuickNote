@@ -1,0 +1,51 @@
+<UserControl x:Class="QuickNote.Cs.Views.FileTreePane"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             Background="{DynamicResource ApplicationBackgroundBrush}"
+             Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+             UseLayoutRounding="True">
+    <!-- 文件树区域：一个 TreeView + 三个顶级节点（本地 / 远端 / 临时）。
+         节点懒加载：初次展开才调 IFileStore.ListAsync，避免启动时扫全盘。 -->
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <Border Grid.Row="0" Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}" BorderThickness="0,0,0,1">
+            <StackPanel Orientation="Horizontal" Margin="6,4">
+                <Button x:Name="NewFileButton" Content="新建文件" Click="OnNewFileClick"
+                        Padding="8,2" Margin="0,0,4,0" MinWidth="0" />
+                <Button x:Name="NewFolderButton" Content="新建目录" Click="OnNewFolderClick"
+                        Padding="8,2" Margin="0,0,4,0" MinWidth="0" />
+                <Button x:Name="RefreshButton" Content="刷新" Click="OnRefreshClick"
+                        Padding="8,2" MinWidth="0" />
+            </StackPanel>
+        </Border>
+
+        <TreeView x:Name="Tree" Grid.Row="1" BorderThickness="0" Background="Transparent"
+                  Margin="2"
+                  PreviewMouseLeftButtonDown="OnTreePreviewLeftDown"
+                  PreviewMouseRightButtonDown="OnTreeRightButtonDown">
+
+            <TreeView.ContextMenu>
+                <ContextMenu x:Name="TreeContextMenu">
+                    <MenuItem x:Name="CtxOpen" Header="打开" Click="OnCtxOpenClick" />
+                    <MenuItem x:Name="CtxSetAppendTarget" Header="设为追加目标" Click="OnCtxSetAppendTargetClick" />
+            <!-- 2026-11-28：把 md 挂到某个日历事件/日期（只写 qn-date + qn-event + qn-calendar，不分 event/day） -->
+            <MenuItem x:Name="CtxBindToDate" Header="绑定到日期…" Click="OnCtxBindToDateClick" />
+                    <Separator />
+                    <MenuItem x:Name="CtxNewFile" Header="新建文件" Click="OnCtxNewFileClick" />
+                    <MenuItem x:Name="CtxNewFolder" Header="新建目录" Click="OnCtxNewFolderClick" />
+                    <MenuItem x:Name="CtxRename" Header="重命名" Click="OnCtxRenameClick" />
+                    <MenuItem x:Name="CtxDelete" Header="删除" Click="OnCtxDeleteClick" />
+                    <Separator />
+                    <MenuItem x:Name="CtxRefresh" Header="刷新" Click="OnCtxRefreshClick" />
+                    <MenuItem x:Name="CtxOpenLocation" Header="打开定位" Click="OnCtxOpenLocationClick" />
+                    <MenuItem x:Name="CtxDeleteCache" Header="删除缓存记录" Click="OnCtxDeleteCacheClick" />
+                </ContextMenu>
+            </TreeView.ContextMenu>
+        </TreeView>
+    </Grid>
+</UserControl>

@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>net48;netstandard2.0</TargetFrameworks>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <!-- 打开隐式 using，使得 IFileStore.cs 保持派单里给的逐字原样（System / Threading.Tasks 等由 SDK 注入）。 -->
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>FileStore</RootNamespace>
+    <AssemblyName>FileStore</AssemblyName>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- 2.2.1 是最后一个提供 netstandard2.0 产物的版本（2.3.0 起只发 net8/net9/net10）。
+         net48 只能吃 netstandard2.0，故锁 2.2.1。 -->
+    <PackageReference Include="WebDAVClient" Version="2.2.1" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(TargetFramework)' == 'net48'">
+    <!-- WebDAVClient 的公开 API 上出现 HttpClient 类型，net48 需要显式引用该程序集。 -->
+    <Reference Include="System.Net.Http" />
+  </ItemGroup>
+
+</Project>

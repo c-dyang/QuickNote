@@ -1,0 +1,9 @@
+# QuickNote C# 重写（WPF / .NET Framework 4.8）源码仓
+bin/
+obj/
+*.user
+*.suo
+*.bak-*
+_release/stage/
+data/
+*.log

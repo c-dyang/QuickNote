@@ -1,0 +1,3 @@
+BUILD=ok
+TESTS=35
+NOTE=中文等非 ASCII 字符进 URL 前按路径段做 Uri.EscapeDataString 百分号编码、段间 "/" 由代码补回绝不编码（等价 Python 的 quote(safe='/')），文件内容统一 UTF-8 无 BOM。

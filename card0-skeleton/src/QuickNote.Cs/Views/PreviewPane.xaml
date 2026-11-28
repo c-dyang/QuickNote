@@ -1,0 +1,27 @@
+<UserControl x:Class="QuickNote.Cs.Views.PreviewPane"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:md="clr-namespace:MdXaml;assembly=MdXaml"
+             Background="White">
+    <!--
+        2026-11-28：预览控件换成现成的 WPF Markdown 控件 **MdXaml.MarkdownScrollViewer**
+        （继承 FlowDocumentScrollViewer，纯 XAML/FlowDocument 渲染）。
+
+        为什么换：
+          · WebView2 在 WPF 里是独立 HWND（airspace），父容器缩放/窗口最大化时子窗口尺寸滞后，
+            表现就是「预览内容只占中间一条、上下留白」——这个坑修了多轮仍未根治。
+          · WebView2CompositionControl 有已知缺陷（bounds/ParentWindow 不随父窗口更新，
+            WebView2Feedback #5398），实测内容同样偏移。
+          · QOwnNotes 的预览是 Qt 原生富文本控件 QTextBrowser（src/widgets/notepreviewwidget.cpp），
+            尺寸由布局引擎给、内容在控件内部滚动 —— 从不踩这类坑。MdXaml 就是 WPF 里的等价物。
+        ⇒ 预览不再有任何浏览器/子窗口，尺寸 100% 由 WPF 布局决定，最大化天然铺满。
+    -->
+    <Grid Background="White">
+        <md:MarkdownScrollViewer x:Name="Viewer"
+                                 VerticalScrollBarVisibility="Auto"
+                                 HorizontalScrollBarVisibility="Disabled"
+                                 IsToolBarVisible="False"
+                                 MarkdownStyleName="GithubLike"
+                                 Padding="18,14,18,40" />
+    </Grid>
+</UserControl>

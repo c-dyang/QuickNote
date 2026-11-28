@@ -1,0 +1,4 @@
+BUILD=ok
+WARN=2
+SELFTEST=6/6
+NOTE=DPI 走方案 A（app.manifest 声明 PerMonitorV2 + true/pm），本机 100% 缩放下 --selftest --dpi-diag 实测窗口 dpiScale=1.0、页面 devicePixelRatio=1.0、视口 380×620（与 DIP 1:1），未出现放大裁边；若换到非 100% 缩放机器出现整页放大或裁边，删掉 app.manifest 里 dpiAware/dpiAwareness 两行重建即回退方案 B。
