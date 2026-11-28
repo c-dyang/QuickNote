@@ -1,0 +1,88 @@
+# 卡P3 — journal 后端 local/webdav + 修掉「链接说谎」
+
+## 为什么做这一张
+
+卡P/P2 落地后我读生成样例发现一个**正确性缺陷**：
+
+```
+- 链接：http://192.168.0.13:5005/Webdavmini/Notes/journal/2026-11-28-主验证-033959.md
+```
+
+但文件实际写在 `C:\Users\HTPC\Documents\journal\`（本地后端）。**这条链接指向 NAS 上一个不存在的路径**，
+用户点开必然是 404。`MdJournalSource.BuildLink` 无条件用 `webdav.url/root/journal_dir` 当前缀，而写入只走本地。
+
+本卡：① 把 journal 后端做成配置（local / webdav）② 链接按**真实后端**生成 ③ webdav 后端要真能写。
+
+## 现成事实（不要重新调研）
+
+- `Services/MdJournalSource.cs`（31 KB）：`_linkBase` 由构造参数传入，`BuildLink()` 直接拼 `_linkBase + "/" + fileName`；
+  文件里自己写着「只走本地后端，WebDAV 那侧留 TODO」
+- `Services/PanelEventSource.cs`：`IPanelEventSource`
+- `Services/PanelApiBridge.cs`：WebView2 `WebResourceRequested` 拦 `https://quicknote.invalid/api/panel/*`
+- `FileStore` 项目已有 `FileStoreFactory().CreateLocal(root)` 与 `CreateWebDav(baseUrl, user, password, rootPath)`
+- 配置项：`journal_dir` / `journal_source` / `journal_naming` / `journal_body` 已在「设置 → 本地」页
+- 本机配置（`bin\Release\data\quicknote_config.json`）当前：`journal_dir=journal`、webdav = `http://192.168.0.13:5005`
+  用户 `driveto`、口令在配置里（**能用**，PROPFIND 返 207）、root `Webdavmini/Notes`
+- 基线：十批 `6/6 15/15 105/105 110/110 117/117 124/124 133/133 144/144 147/147 160/160`，**不得回归**
+
+## 范围
+
+### 1) 新配置键 `journal_backend`
+
+```
+"journal_backend": "local"     // local（默认，现状）| webdav
+```
+
+- 非法值回落 `local` + `Log.Warn`；设置 → 本地页加一个下拉（本地 / WebDAV）。
+- `journal_backend=webdav` 但 `webdav.url/user/root` 任一为空 ⇒ bootstrap 回 `configured:false` +
+  `hint:"journal_backend=webdav，但 WebDAV 未配置（设置 → 本地）"`；**不要**回落到本地（避免文件撒错地方）。
+
+### 2) 链接按真实后端生成（核心修复）
+
+- `webdav` 后端：`- 链接：<webdav.url>/<root>/<journal_dir>/<文件名>`（现状格式，此时链接是真的）
+- `local` 后端：`- 本地：` + 文件的**绝对路径**（用反引号包起来），**不再出现 http:// 前缀的假链接**
+- 两者都不该出现「拼不出来还硬写」的情况：拼不出来就整行省略（现有行为保留）
+
+### 3) webdav 后端要真能写、真能读
+
+- 写入：`FileStoreFactory().CreateWebDav(config.WebDavUrl, config.WebDavUser, config.WebDavPassword, config.WebDavRoot)`
+  → `WriteTextAsync("<journal_dir>/<文件名>", 内容)`；目录不存在时先 `MkDirAsync(journal_dir)`（失败就报错，不吞）
+- 读取：`ListAsync(journal_dir)` 列 `*.md` → 逐条 `ReadTextAsync` 解析（解析逻辑复用现有的本地实现，抽成共用方法）
+- 幂等：同 uid 二次写 ⇒ 不新建（远端已存在则更新锚点行）
+
+### 4) 顺带修一处不一致
+
+`MdJournalSource` 里那条 TODO 注释与类注释的示例链接要改成与新行为一致（`local` 后端示例给本地路径）。
+
+## 断言（追加进 `BATCH_Y`，160 → 166）
+
+| 断言 | 验什么 |
+|---|---|
+| `UI pim-backend-default ok=true value=local` | 缺键 → local |
+| `UI pim-link-local ok=true has_http=false has_abs=true` | local 后端产物里**没有** http:// 假链接，有绝对路径行 |
+| `UI pim-link-webdav ok=true has_http=true` | webdav 后端产物里链接是 webdav.url 前缀 |
+| `UI pim-backend-misconfigured ok=true configured=false` | backend=webdav 但 webdav 空 ⇒ configured:false + hint，且不建任何文件 |
+| `UI pim-webdav-write ok=true url=...` | **真实** WebDAV 写入到 `journal-p3-verify/` 子目录成功（测试后自行删除远端文件） |
+| `UI pim-webdav-list ok=true events=1` | 从 WebDAV 读回刚写的那条（date/summary/uid 正确） |
+
+## 真机要求
+
+1. 面板里「记一条」（`journal_backend=local`）→ 产物里是本地绝对路径、**不含** http://
+2. 手改配置 `journal_backend=webdav` + `journal_dir=journal-p3-verify` → 重启 → 面板「记一条」
+   → `curl PROPFIND` 能在 NAS 上看到该文件（把 curl 输出贴进 `verify_webdav.txt`）→ 测试后删除远端文件与本地残留
+3. 恢复用户配置（`journal_dir=journal`、`journal_backend=local`），并把备份名写成
+   `data\quicknote_config.json.bak-20261128-cardP3`
+
+## 硬约束
+
+- C# 7.3 语法；不动 `card1-caldav`、不动 py 版、不动 `docs/`、不改 csproj TFM/平台/Icon。
+- 不写注册表、不装软件。
+- **不许**把口令写进任何日志/产物（`Log` 里只允许出现 user 与 url）。
+- 跑自检前 `taskkill /IM QuickNote.Cs.exe /F` 并等 **2 秒**。
+- 被改文件先备份 `*.bak-20261128-cardP3`。
+
+## 交付物（`_cb_out/cardP3/`）
+
+`VERIFY.txt`（**出现即算交付**）、`DIFF.txt`、`NOTES.txt`、
+`verify_build.txt`、`verify_selftest_{base,ui,batchr..batchy}.txt`、
+`pim-local-sample.md`、`pim-webdav-sample.md`、`verify_webdav.txt`（PROPFIND 原文）。

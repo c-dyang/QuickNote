@@ -1,0 +1,278 @@
+<ui:FluentWindow x:Class="QuickNote.Cs.EditorWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+        xmlns:views="clr-namespace:QuickNote.Cs.Views"
+        Title="QuickNote 编辑器"
+        Width="900" Height="640"
+        MinWidth="640" MinHeight="420"
+        ShowInTaskbar="True"
+        WindowStartupLocation="CenterScreen"
+        Icon="Assets/quicknote.ico"
+        Background="{DynamicResource ApplicationBackgroundBrush}"
+        Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+        FontFamily="Microsoft YaHei UI, Segoe UI"
+        UseLayoutRounding="True"
+        xmlns:local="clr-namespace:QuickNote.Cs"
+        ExtendsContentIntoTitleBar="{x:Static local:AppFlags.UseFrameworkChrome}"
+        WindowBackdropType="Acrylic"
+        WindowCornerPreference="Round">
+    <!--
+        编辑器主窗口：菜单栏 / 工具栏 / 主区（文件树 + 编辑区，中间可拖分隔条）/ 搜索条 / 状态栏。
+        各区域独立成文件，后续批次并行开发时只改自己那份：
+          · 菜单项内容 → 批B 已填满（7 个命令项 + 3 个加速键）
+          · 搜索条    → 批B 只做壳（Views/SearchBar.xaml），真查找归批E
+          · 文件树    → 批C 改 Views/FileTreePane.xaml
+          · 标签页    → 批D/E 改 Views/EditorPane.xaml
+        主区固定 **两列**（不设专门的 Splitter 列），因为 tree_position 的机械判据要求
+        「树在右侧时 FileTreePane 的列号就是 1」；分隔条靠 HorizontalAlignment 贴在列的边界上，
+        ResizeBehavior=BasedOnAlignment：贴右=重分「本列+右邻列」，贴左=重分「左邻列+本列」，
+        两种摆放都能正常拖动。
+
+        批J：Acrylic 背景 + Fluent 控件 + Snackbar。
+          · 根 Grid 铺 #D9F9F9FB 半透明底色（窗口背景被 WindowBackdrop/AccentPolicy 去掉后，
+            没有这层底色控件会飘在亚克力上看不清；底色 alpha 保留少量透视）；
+          · 菜单/工具栏/状态栏保持半透明，Acrylic 在窗口上下两条可见；
+          · 菜单仍是原生 MenuItem（批B 已验收 10 项 + 3 加速键），只在外面套 ui:Button 工具栏；
+          · SnackbarPresenter 是根 Grid 的最后一个子元素，ZIndex 拉高，右下角浮层。
+    -->
+    <!--
+        深色主题（HANDOFF E §2C）：窗口底色/根容器/分隔条/状态栏前景全部改成 WPF-UI 的
+        DynamicResource 刷子（ApplicationBackgroundBrush / DividerStrokeColorDefaultBrush /
+        TextFillColorPrimaryBrush / TextFillColorSecondaryBrush）。
+        只用 DynamicResource：设置页保存后 UiTheme 换掉已装载的 ThemesDictionary，
+        这些颜色才会跟着即时变；StaticResource 会在装载时固化，切主题不生效。
+    -->
+    <ui:FluentWindow.Resources>
+        <!-- 标签头：WPF-UI 4.0.2 没有原生 TabItem 样式，默认 Aero2 的浅色底在深色下是白光块，
+             这里用最薄的模板替掉（只影响外观，双击关闭的 Header 命中逻辑不变）。 -->
+        <Style TargetType="TabItem">
+            <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TabItem">
+                        <Border x:Name="TabBorder"
+                                Background="Transparent"
+                                BorderBrush="Transparent"
+                                BorderThickness="0,0,0,2"
+                                Padding="12,6"
+                                Margin="0,0,2,0">
+                            <ContentPresenter ContentSource="Header" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="TabBorder" Property="Background"
+                                        Value="{DynamicResource ControlFillColorSecondaryBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="TabBorder" Property="Background"
+                                        Value="{DynamicResource ControlFillColorSecondaryBrush}" />
+                                <Setter TargetName="TabBorder" Property="BorderBrush"
+                                        Value="{DynamicResource AccentFillColorDefaultBrush}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </ui:FluentWindow.Resources>
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+        <!-- 2026-11-28：窗口 chrome 交给框架（ui:FluentWindow + ui:TitleBar），不再手写 WindowChrome -->
+        <ui:TitleBar x:Name="CaptionBar" Grid.Row="0" Title="QuickNote 编辑器"
+                     Visibility="{x:Static local:AppFlags.CaptionVisibility}"
+                     ShowMinimize="True" ShowMaximize="True" ShowClose="True" Height="32" />
+        <Grid x:Name="RootGrid" Grid.Row="1">
+        <Grid.RowDefinitions>
+            <!-- 2026-11-27：菜单栏与工具栏合并成同一行（DockPanel），省掉一整排高度。
+                 原来 5 行（菜单/工具栏/主区/搜索条/状态栏）→ 现在 4 行。 -->
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- 亚克力上面那层 85% 底色：原来写死 #D9F9F9FB（白），深色下就是整窗发白的根因。
+             改成主题刷子 + Opacity，保留亚克力透视比例，同时跟着主题走。 -->
+        <Border x:Name="RootBackdrop" Grid.RowSpan="4"
+                Background="{DynamicResource ApplicationBackgroundBrush}"
+                Opacity="0.85"
+                IsHitTestVisible="False" />
+
+        <!-- ================= 1+2. 菜单栏 + 工具栏（同一行，不额外占位） =================
+             菜单靠左 Dock、工具栏吃满剩余宽度（LastChildFill），两者垂直居中。
+             x:Name 保持不变（MainMenu / MainToolbar），selftest 靠名字取树，不依赖行号。
+        -->
+        <DockPanel Grid.Row="0" LastChildFill="True">
+        <Menu x:Name="MainMenu" DockPanel.Dock="Left" VerticalAlignment="Center"
+              Background="Transparent" Padding="2,0"
+              Foreground="{DynamicResource TextFillColorPrimaryBrush}">
+            <MenuItem x:Name="FileMenu" Header="文件(_F)">
+                <MenuItem x:Name="OpenFileItem" Header="打开文件..."
+                          InputGestureText="Ctrl+O" Click="OnOpenFileClick" />
+                <Separator />
+                <MenuItem x:Name="SettingsItem" Header="设置..." Click="OnSettingsClick" />
+                <Separator />
+                <MenuItem x:Name="ExitItem" Header="退出" Click="OnExitClick" />
+            </MenuItem>
+
+            <MenuItem x:Name="ViewMenu" Header="视图(_V)">
+                <!-- 域 7：搜索**文件**（Everything）。F3 归文本搜索「下一个」，此处改绑 Ctrl+Shift+F。 -->
+                <MenuItem x:Name="SearchFileItem" Header="搜索文件..."
+                          InputGestureText="Ctrl+Shift+F" Click="OnSearchFileClick" />
+                <Separator />
+                <MenuItem x:Name="PreviewItem" Header="预览当前标签"
+                          InputGestureText="Ctrl+P" Click="OnPreviewClick" />
+                <Separator />
+                <!-- 卡H：Ctrl+Shift+T 改绑悬浮速记窗，主窗置顶能力挪到这一项（可勾选，状态由 ToggleTopmost 同步） -->
+                <MenuItem x:Name="TopmostItem" Header="置顶"
+                          IsCheckable="True" Click="OnTopmostClick" />
+                <Separator />
+                <!-- 复选项：勾选状态由 code-behind 在 InitializeComponent 之后接 Checked/Unchecked -->
+                <MenuItem x:Name="WrapItem" Header="自动换行（按单词）"
+                          IsCheckable="True" IsChecked="True" />
+            </MenuItem>
+
+            <MenuItem x:Name="HelpMenu" Header="帮助(_H)">
+                <MenuItem x:Name="AboutItem" Header="关于" Click="OnAboutClick" />
+            </MenuItem>
+        </Menu>
+
+        <!-- ================= 2. 工具栏（批J：Fluent 按钮 + SymbolRegular 图标） =================
+             2026-11-27：不再独占一行，跟在菜单后面吃满剩余宽度；去掉原来的下边框（同一行内画线会割断菜单）。
+        -->
+        <Border x:Name="MainToolbar"
+                Background="Transparent"
+                BorderThickness="0"
+                Padding="6,3" VerticalAlignment="Center">
+            <StackPanel Orientation="Horizontal">
+                <ui:Button x:Name="NewFileButton" Content="新建文件"
+                           Icon="{ui:SymbolIcon DocumentAdd24}"
+                           Appearance="Transparent" Padding="10,4" Margin="0,0,2,0"
+                           Click="OnNewFileClick" />
+                <ui:Button x:Name="NewFolderButton" Content="新建目录"
+                           Icon="{ui:SymbolIcon FolderAdd24}"
+                           Appearance="Transparent" Padding="10,4" Margin="0,0,2,0"
+                           Click="OnNewFolderClick" />
+                <ui:Button x:Name="RefreshButton" Content="刷新"
+                           Icon="{ui:SymbolIcon ArrowSync24}"
+                           Appearance="Transparent" Padding="10,4" Margin="0,0,2,0"
+                           Click="OnRefreshClick" />
+                <ui:Button x:Name="PreviewButton" Content="预览"
+                           Icon="{ui:SymbolIcon Eye24}"
+                           Appearance="Transparent" Padding="10,4" Margin="0,0,2,0"
+                           Click="OnPreviewClick" />
+                <ui:Button x:Name="SettingsButton" Content="设置"
+                           Icon="{ui:SymbolIcon Settings24}"
+                           Appearance="Transparent" Padding="10,4"
+                           Click="OnSettingsClick" />
+            </StackPanel>
+        </Border>
+        </DockPanel>
+
+        <!-- ================= 3. 主区：四列 + 两条分隔条（批I 在右侧追加预览列） =================
+             列 0/1 = 文件树 / 编辑区（既有两列，tree_position 只在这两列之间对调）；
+             列 2/3 = 预览分隔条 / 预览面板，收起时两列宽都是 0，展开时 6 + 上次宽度（默认 420）。
+             预览做**列**而不是独立 Window：控件仍是 EditorWindow 的后代，airspace 只由布局矩形决定。
+        -->
+        <Grid x:Name="MainArea" Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition x:Name="TreeColumn" Width="240" MinWidth="160" />
+                <ColumnDefinition x:Name="EditorColumn" Width="*" />
+                <ColumnDefinition x:Name="PreviewSplitterColumn" Width="0" />
+                <ColumnDefinition x:Name="PreviewColumn" Width="0" MinWidth="0" />
+            </Grid.ColumnDefinitions>
+
+            <views:FileTreePane x:Name="FileTreePane" Grid.Column="0" />
+            <views:EditorPane x:Name="EditorPane" Grid.Column="1" />
+
+            <!-- 卡L D5-04：空态引导。叠在编辑区同一格，IsHitTestVisible=False ——
+                 纯提示，不拦任何鼠标/键盘事件（Ctrl+N / Ctrl+O / Ctrl+Shift+F 照常生效）。
+                 可见性由 code-behind RefreshEmptyState() 统一维护。 -->
+            <TextBlock x:Name="EmptyStateHint"
+                       Grid.Column="1"
+                       Panel.ZIndex="5"
+                       IsHitTestVisible="False"
+                       Visibility="Collapsed"
+                       TextAlignment="Center"
+                       TextWrapping="Wrap"
+                       MaxWidth="460"
+                       HorizontalAlignment="Center"
+                       VerticalAlignment="Center"
+                       FontSize="13"
+                       Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                       Text="没有打开的标签 —— Ctrl+N 新建 / Ctrl+O 打开 / Ctrl+Shift+F 找文件" />
+
+            <!-- 默认贴列 0 的右边界；ApplyTreePosition("right") 会把它挪到列 1 的左边界 -->
+            <GridSplitter x:Name="PaneSplitter"
+                          Grid.Column="0"
+                          Width="5"
+                          HorizontalAlignment="Right"
+                          VerticalAlignment="Stretch"
+                          ResizeDirection="Columns"
+                          ResizeBehavior="BasedOnAlignment"
+                          Background="{DynamicResource DividerStrokeColorDefaultBrush}"
+                          ShowsPreview="False" />
+
+            <!-- 预览分隔条：收起时整列宽 0，因此这条也不可见（不需要额外 Visibility 开关） -->
+            <GridSplitter x:Name="PreviewSplitter"
+                          Grid.Column="2"
+                          Width="6"
+                          HorizontalAlignment="Stretch"
+                          VerticalAlignment="Stretch"
+                          ResizeDirection="Columns"
+                          ResizeBehavior="PreviousAndNext"
+                          Background="{DynamicResource DividerStrokeColorDefaultBrush}"
+                          ShowsPreview="False" />
+
+            <!-- 预览面板宿主：PreviewPane 由 code-behind 懒建后塞进来，收起时内容清空 + Dispose。
+                 ContentControl 默认按内容尺寸对齐（Left/Top），WebView2 没有固有尺寸会塌成 0，
+                 所以两个 ContentAlignment 都显式 Stretch。 -->
+            <ContentControl x:Name="PreviewHost" Grid.Column="3"
+                            HorizontalContentAlignment="Stretch"
+                            VerticalContentAlignment="Stretch" />
+        </Grid>
+
+        <!-- ================= 4. 搜索条（默认收起，贴在状态栏上方） ================= -->
+        <views:SearchBar x:Name="SearchPane" Grid.Row="2" />
+
+        <!-- ================= 5. 状态栏 ================= -->
+        <StatusBar x:Name="StatusBar" Grid.Row="3" Background="Transparent"
+                   Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                   BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}" BorderThickness="0,1,0,0" Padding="2,0">
+            <StatusBar.ItemsPanel>
+                <ItemsPanelTemplate>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                    </Grid>
+                </ItemsPanelTemplate>
+            </StatusBar.ItemsPanel>
+
+            <StatusBarItem Grid.Column="0" Padding="6,1">
+                <TextBlock x:Name="StatusText" Text="就绪" VerticalAlignment="Center" />
+            </StatusBarItem>
+
+            <StatusBarItem Grid.Column="1" Padding="6,1">
+                <TextBlock x:Name="CursorInfo" Text="Ln 1, Col 1" VerticalAlignment="Center"
+                           Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+            </StatusBarItem>
+        </StatusBar>
+
+        <!-- ================= 6. Snackbar（批J：瞬时操作反馈，右下角浮层） ================= -->
+        <ui:SnackbarPresenter x:Name="SnackbarHost"
+                              Grid.RowSpan="4"
+                              Panel.ZIndex="100"
+                              HorizontalAlignment="Right"
+                              VerticalAlignment="Bottom"
+                              Margin="0,0,18,46"
+                              Focusable="False" />
+    </Grid>
+    </Grid>
+</ui:FluentWindow>

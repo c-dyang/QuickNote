@@ -1,0 +1,2 @@
+卡I（D9-03 文件通道）已完成：构建 0/0，SELFTEST PASS 6/6 / 15/15 / 105/105 / 110/110，真机三场景 PASS。
+详见 _cb_out/cardI/VERIFY.txt（NOTES.txt / DIFF.txt 同目录）。

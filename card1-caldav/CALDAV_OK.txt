@@ -1,0 +1,3 @@
+BUILD=ok
+TESTS=23
+NOTE=If-Match 由 ManualRequests.cs 中的裸 HttpClient PUT 补上：带 ETag 时直接发送，未带时先 GET 取回 ETag 再放入 If-Match 头。

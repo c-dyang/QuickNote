@@ -1,0 +1,4 @@
+BUILD=ok
+SELFTEST_BASE=6/6
+SELFTEST_UI=15/15
+NOTE=ApplyTreePosition 只换 Grid.Column（树 0↔1、编辑区对调）并镜像列宽（树列固定 240、另一列 *），分隔条同步从列 0 右边界挪到列 1 左边界，不销毁控件，selftest 断言右侧列号=1、左侧=0。

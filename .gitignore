@@ -1,26 +1,25 @@
-# QuickNote 独立仓库 .gitignore（2026-08-01 分仓）
-# 只跟踪源码：quicknote.py / gen_logo.py / README.md / 图标 / 摘录脚本 / 运行时 DLL
+# QuickNote 仓库 .gitignore（主链 = C#；Python 版已归档到 archive/python）
 
-# ---- 构建产物 ----
-build/
-build-win7/
-dist/
-dist-win7/
-__pycache__/
-*.spec
+# ---- C# 构建产物 ----
+bin/
+obj/
+*.user
+*.suo
+*.bak-*
+card0-skeleton/_release/stage/
+card0-skeleton/_release/sfx/
+card0-skeleton/_release/out/*.zip
+card0-skeleton/_release/out/*.exe
+_release/stage/
+preview-native/*.md.tmp
 
-# ---- 本地运行配置（含 WebDAV 密码，绝不入仓）----
-data/quicknote_config.json
-data/img_cache/
-data/edge_preview_profile/
-data/edge_preview_profiles/
-data/__unsaved_*.md
-data/*.html
-
-# ---- SDK / 编译产物 ----
-everything_sdk/
-everything_sdk.zip
-getsel-ahk.exe
-
-# ---- 测试脚本保留，但搜索测试输出不入仓 ----
+# ---- 运行时数据（含 WebDAV 密码，绝不入仓）----
+data/
+**/bin/Release/data/
 *.log
+
+# ---- Python 归档区（保留源码，忽略其构建/缓存产物）----
+archive/python/__pycache__/
+archive/python/build/
+archive/python/dist/
+archive/python/*.spec

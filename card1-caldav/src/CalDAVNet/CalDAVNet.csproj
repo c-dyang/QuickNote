@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Vendored copy of SeppPenner/CalDAVNet (MIT, see LICENSE.txt).
+    The published NuGet package only ships net7.0/net8.0/net10.0/net11.0 assets and therefore
+    cannot be referenced from a net48 project. This copy only lowers the target framework to
+    netstandard2.0 and applies the mechanical source fixes needed for that (see README.vendor.md).
+    No CalDAV protocol logic was changed.
+  -->
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <AssemblyName>CalDAVNet</AssemblyName>
+    <RootNamespace>CalDAVNet</RootNamespace>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <Version>1.1.0</Version>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Ical.Net" Version="5.2.4" />
+    <PackageReference Include="System.Text.Json" Version="8.0.5" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- CalDavService builds a Client on top of an injected HttpClient (mock handler in tests). -->
+    <InternalsVisibleTo Include="CalDavService" />
+  </ItemGroup>
+
+</Project>

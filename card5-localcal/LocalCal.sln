@@ -1,0 +1,36 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{47ADB2D7-44ED-4847-9EDD-9DC8CA820F60}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LocalCal", "src\LocalCal\LocalCal.csproj", "{1D77A6E6-7152-43D0-B5FC-0470FD7422F4}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{BDB218EC-6A7F-441B-9C10-4D783A0ACA6A}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LocalCal.Tests", "tests\LocalCal.Tests\LocalCal.Tests.csproj", "{22EAB896-C1A6-48E3-A892-F6B5BA1263F1}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{1D77A6E6-7152-43D0-B5FC-0470FD7422F4}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{1D77A6E6-7152-43D0-B5FC-0470FD7422F4}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{1D77A6E6-7152-43D0-B5FC-0470FD7422F4}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{1D77A6E6-7152-43D0-B5FC-0470FD7422F4}.Release|Any CPU.Build.0 = Release|Any CPU
+		{22EAB896-C1A6-48E3-A892-F6B5BA1263F1}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{22EAB896-C1A6-48E3-A892-F6B5BA1263F1}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{22EAB896-C1A6-48E3-A892-F6B5BA1263F1}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{22EAB896-C1A6-48E3-A892-F6B5BA1263F1}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(NestedProjects) = preSolution
+		{1D77A6E6-7152-43D0-B5FC-0470FD7422F4} = {47ADB2D7-44ED-4847-9EDD-9DC8CA820F60}
+		{22EAB896-C1A6-48E3-A892-F6B5BA1263F1} = {BDB218EC-6A7F-441B-9C10-4D783A0ACA6A}
+	EndGlobalSection
+EndGlobal

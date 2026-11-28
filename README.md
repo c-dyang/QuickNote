@@ -1,145 +1,82 @@
 # QuickNote 速记工具
 
-本地/WebDAV 双栈 Markdown 编辑器，全局热键摘录 + 快捷追加。
+本地/WebDAV 双栈 Markdown 编辑器 · 全局热键摘录 · 日历面板 · Markdown 预览。
 
-## 核心功能
+> **主链 = C#（WPF / .NET Framework 4.8）**，源码在本仓根目录，`main` 分支即主链。
+> **Python 版已归档**：原 3980 行 tkinter 单文件实现移到 [`archive/python/`](archive/python/)，只作历史参考，**不再维护、不再修 bug**。
 
-**多标签编辑。** 左侧文件树支持本地文件夹和 WebDAV 远程目录，双击打开 Markdown/文本文件为标签页。支持新建、删除、重命名文件，右键菜单一键设为追加目标。
+---
 
-**永久草稿。** 启动后自动创建一个草稿标签，输入即保存，永不丢失。草稿中 `=` 前缀的表达式会自动计算（如 `= 100+200` 回车显示 300），支持 `sqrt`、`sin`、`pow`、`pi`、`ans` 等数学函数。
+## 目录
 
-**临时标签。** `Ctrl+N` 新建临时编辑区，关闭时询问保存为文件或丢弃。
+| 路径 | 是什么 | 状态 |
+|---|---|---|
+| `card0-skeleton/src/QuickNote.Cs/` | 主程序（WPF，编辑器/文件树/搜索/面板/设置/预览） | ✅ 主链 |
+| `card1-caldav/` | CalDAV 服务层（`ICalendarService`）+ vendored `CalDAVNet`；含 `RruleExpander`（群晖 RRULE 客户端展开） | ✅ 单测 + 真机全通 |
+| `card2-webdav/` | 文件层（`IFileStore`，本地 + WebDAV 同构） | ✅ 单测 + 真机中文路径通 |
+| `card3-panel/` | 日历面板（纯 HTML/CSS/JS，无框架无 CDN） | ✅ 直接读缓存 + 后台刷新 |
+| `card5-localcal/` | 本地日历库（`LocalCalService`，无 CalDAV 时的落地层） | ✅ 单测 |
+| `handoff/` | 各卡 CB 派工单（六段上下文） | 存档 |
+| `preview-native/` | 预览重构派工单 | 存档 |
+| `PREVIEW-ISSUE-HANDOFF.md` | 预览面板「纵向不铺满」问题交接与根因复盘 | 文档 |
+| `archive/python/` | **旧 Python 版（tkinter 单文件）** | 🗄 归档，不再维护 |
 
-**全局摘录。** 在任意窗口选中文本，按 `Ctrl+Alt+Q`（可自定义），弹出快捷追加窗口。窗口自动填写选中文本和来源信息（浏览器自动获取当前页面标题和 URL），可手动编辑，`Ctrl+Enter` 追加到目标文件。浏览器窗口还自动提取地址栏 URL。
+## 构建与运行
 
-**Markdown 自动补全。** 输入 `**` 自动展开为 `****`，`` ` `` 自动配对，`[]` 自动补为链接格式，列表项回车自动延续行首标记。可在设置中关闭。
-
-**悬浮极简模式。** 按 `Ctrl+Shift+T` 将主窗口切换为半透明悬浮窗（alpha 0.88），自动隐藏文件树和状态栏，只剩编辑区置顶显示。再按一次恢复原状。
-
-**文件树灵活布局。** 设置中可切换文件树在左侧还是右侧显示，保存即生效无需重启。
-
-**Markdown 预览。** 按 `Ctrl+P` 打开独立预览窗，支持表格、代码高亮、图片自动缓存、frontmatter 信息卡片。预览内容跟随编辑器实时更新。
-
-**文件树搜索。** 按 `F3` 弹出搜索窗口，借助 Everything 引擎秒搜本地文件，同时遍历 WebDAV 目录。
-
-**文本搜索。** `Ctrl+F` 在当前标签内高亮搜索全部匹配，支持上下跳转。
-
-**编辑器体验。** 左侧行号栏（Canvas 自绘，同步滚动），底部状态栏显示光标行列位置。`Ctrl+滚轮` 调节字体大小，设置中可开关自动换行。
-
-**系统托盘。** 关闭窗口最小化到托盘，后台常驻热键。托盘菜单可暂停/恢复热键、显示窗口、打开设置、退出程序。
-
-**单实例。** 已运行实例会接管新启动请求，自动激活已有窗口。
-
-## 使用方式
-
-```
-python quicknote.py                  # 启动主窗口
-python quicknote.py --minimized      # 启动后最小化到托盘
-python quicknote.py --smoke          # GUI 冒烟测试（1 秒自关）
-python quicknote.py --selftest       # 配置/后端/热键全量自测
+```powershell
+# 需要 .NET SDK 8+（编译 .NET Framework 4.8 目标）+ Windows 10/11 x64
+dotnet build card0-skeleton\src\QuickNote.Cs\QuickNote.Cs.csproj -c Release
+.\card0-skeleton\src\QuickNote.Cs\bin\Release\QuickNote.Cs.exe
 ```
 
-首次启动自动弹出设置向导。填写本地根目录和 WebDAV 连接信息后保存，即可开始使用。
+## 自检与打包
 
-## 配置
+```powershell
+# 全量自检（GUI 子系统程序，需重定向 stdout 取结果）
+Start-Process .\card0-skeleton\src\QuickNote.Cs\bin\Release\QuickNote.Cs.exe `
+  -ArgumentList '--selftest','--ui','--batch-z' -NoNewWindow -Wait `
+  -RedirectStandardOutput selftest.txt
+# 期望最后一行：SELFTEST PASS 182/182
 
-配置文件 `data/quicknote_config.json`，通过设置界面修改，也可手动编辑。
-
-```json
-{
-  "local_root": "C:/Users/xxx/Documents",
-  "webdav": {
-    "url": "http://192.168.0.13:5005",
-    "user": "yourname",
-    "password": "yourpwd",
-    "root": "/Notes/Markdown"
-  },
-  "append_targets": [
-    {"type": "local", "path": "日记.md"},
-    {"type": "webdav", "path": "工作笔记/周报.md"}
-  ],
-  "hotkey": "ctrl+alt+q",
-  "wake_hotkey": "ctrl+alt+f1",
-  "preview_hotkey": "ctrl+p",
-  "float_hotkey": "ctrl+shift+t",
-  "template": "────────── %date% %time% ──────────\n%meta%%content%\n",
-  "word_wrap": true,
-  "md_autocomplete": true,
-  "draft_calc": true,
-  "tree_position": "left",
-  "toast_append": true,
-  "autostart": false,
-  "register_md": false
-}
+# 产物：便携 zip + SFX 安装包（版本号用日期）
+cd card0-skeleton\_release
+.\package.ps1   -Version '3.0.0-2026-11-28'
+.\make-sfx.ps1  -Version '3.0.0-2026-11-28'
+.\verify-artifacts.ps1 -Version '3.0.0-2026-11-28'   # 期望 TOTAL PASS
 ```
 
-## 模板变量
+## 版本与 tag 约定
 
-追加到文件时，模板中的占位符会被替换为实际内容：
+- Git tag 一律 **`v3-YYYY-MM-DD`**（例：`v3-2026-11-28`），**不再推算语义化版本号**。
+- 产物文件名带同一日期：`QuickNote-v3.0.0-<日期>-win64.zip`、`QuickNote-Setup-v3.0.0-<日期>.exe`；
+  程序自身的 `AssemblyVersion` 仍是 `3.0.0`，校验脚本按「基础版本号」比对。
 
-- `%date%` — 日期 (YYYY-MM-DD)
-- `%time%` — 时间 (HH:MM:SS)
-- `%datetime%` — 日期+时间
-- `%content%` — 正文内容
-- `%meta%` — 来源块（进程名 | 标题 | 网址），三者任缺一项省略对应部分
-- `%source%` — 来源进程名
-- `%title%` — 来源窗口标题
-- `%url%` — 来源网址
+## 行为规格
 
-## 快捷键
+改行为前先读规格：21 个配置项、4 个全局热键、17 域 105 条行为、14 条坑表。
 
-**全局热键（可在任何窗口使用）**
+- 本地：`~/.dsh/docs/2026-11-26-quicknote-behavior-spec.md`
+- 预览面板排障复盘：`~/.dsh/docs/2026-11-28-quicknote-preview-vertical-fill.md` 与仓内 `PREVIEW-ISSUE-HANDOFF.md`
 
-- `Ctrl+Alt+Q` — 快捷追加（默认，可在设置中修改）
-- `Ctrl+Alt+F1` — 唤醒主窗口（默认）
-- `Ctrl+Shift+T` — 切换悬浮极简模式
+## 核心功能（C# 主链）
 
-**应用内快捷键**
+- **多标签编辑**：本地 + WebDAV 双栈文件树，双击打开、新建/删除/重命名，右键设为追加目标
+- **永久草稿**：启动即建草稿标签，输入即存；`= 100+200` 行内计算
+- **全局摘录**：`Ctrl+Alt+Q`（可改）取当前选中文本，浏览器窗口自动带标题与 URL
+- **日历面板**：`Ctrl+Alt+C`，先读本地缓存立刻出画面，再后台拉 CalDAV 刷新
+- **CalDAV/本地日历**：绑定 md 到日期即建日历事件，`qn-event` 回写 front matter
+- **Markdown 预览**：`Ctrl+P`，MdXaml（FlowDocument）渲染，零浏览器依赖
+- **文件搜索**：`Ctrl+Shift+F` 借 Everything 引擎秒搜；`F3` 标签内文本搜索
+- **悬浮速记**：`Ctrl+Shift+T` 半透明置顶小窗
+- **热键分层**：全局只有 抓取 / 日历 / 唤醒 三条；预览 / 查找 / 悬浮 为窗口级，不占系统热键
 
-- `Ctrl+S` — 保存当前文件
-- `Ctrl+W` — 关闭当前标签
-- `Ctrl+N` — 新建临时标签
-- `Ctrl+O` — 打开文件对话框
-- `Ctrl+F` — 搜索当前标签内容
-- `Ctrl+P` — Markdown 预览
-- `Ctrl+R` / `F5` — 重载当前文件
-- `F3` — 文件树搜索
-- `F5` — 刷新文件树
-- `Ctrl+滚轮` — 调整编辑区字号
-- 双击 Notebook 标签 — 关闭标签
-- 右键 Notebook 标签 — 重命名
+## 归档说明（Python 版）
 
-## 打包
+`archive/python/` 内是 2026-08 之前的 tkinter 实现，保留原因只有「行为对照」：
 
-```bash
-cd claw-tools/quicknote
-
-# 安装 PyInstaller 到 quicknote-build venv
-C:/Users/HTPC/.workbuddy/binaries/python/envs/quicknote-build/Scripts/pip install pyinstaller
-
-# 构建（onedir 模式，秒开无解压）
-C:/Users/HTPC/.workbuddy/binaries/python/envs/quicknote-build/Scripts/pyinstaller \
-    QuickNote.spec --distpath dist --workpath build --noconfirm
-
-# 部署
-mkdir -p ../../tools/QuickNote
-rm -rf ../../tools/QuickNote
-cp -r dist/QuickNote ../../tools/QuickNote
-rm -rf ../../tools/QuickNote/data
+```powershell
+cd archive\python
+python quicknote.py        # 能在旧环境跑起来，但不再接受 bug 修复与功能改动
 ```
 
-产物 `tools/QuickNote/QuickNote.exe`，约 11MB，附带 `_internal/` 目录。
-
-## 依赖
-
-核心功能（编辑 + 文件树 + 本地存储）只需 Python 标准库。
-
-完整功能需要：
-
-- **requests** — WebDAV 后端
-- **markdown** — Markdown 渲染
-- **ttkbootstrap** — 现代 flatly 主题
-- **tkinterweb** — 内置浏览器预览 Markdown
-- **pystray + Pillow** — 系统托盘
-- **pywin32** — Windows 文件关联、单实例检测
-- **uiautomation** — UIA 文本抓取（非浏览器场景）
+对应依赖（Everything64.dll、getsel.ahk、图标）一并归档在该目录下。
