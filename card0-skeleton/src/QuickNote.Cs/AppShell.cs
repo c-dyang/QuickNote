@@ -138,7 +138,11 @@ namespace QuickNote.Cs
                 // 卡P：日历面板后端（journal_dir 空 ⇒ 面板行为与改造前完全一致）
                 // 卡N：接上本机日历库（calendar_backend=local 时 ICS 落 local_root/calendar_dir 或 WebDAV）
                 PanelApiBridge.InstallLocalCalendarFactory();
-                _web.Bridge = new PanelApiBridge(_config);
+                // 2026-11-28：这里必须传「取值函数」而不是 _config 实例 ——
+            // EditorWindow 自己还有一份 QuickNoteConfig（设置窗改那份并写盘），
+            // 传实例会让面板永远读启动快照：CalDAV 明明配好了却回落到 webdav.*。
+            _web.Bridge = new PanelApiBridge(
+                (Func<QuickNoteConfig>)(() => _editor != null && _editor.Config != null ? _editor.Config : _config));
             // 2026-11-28：面板里点事件 → 打开对应 md（路径由 bridge 用 uid / journal_dir 推出）
             _web.Bridge.OpenMdRequested = delegate(string path)
             {
@@ -796,6 +800,29 @@ namespace QuickNote.Cs
                     Log.Error("读取 panel.html 失败，改用占位页: " + ex.Message);
                 }
             }
+            // 2026-11-28：面板改 WPF 原生绘制 —— 先把当前事件源装配进去（配置可能已变），再显示窗口。
+            try
+            {
+                IPanelEventSource panelSource = null;
+                string srcError = null, srcHint = null;
+                if (_web.Bridge != null && _web.Bridge.TryResolveSourceForPanel(out panelSource, out srcError, out srcHint))
+                {
+                    _web.AttachPanelSource(panelSource,
+                        (_config == null ? "?" : (_config.CalendarBackend ?? "?")),
+                        delegate(string path)
+                        {
+                            if (_editor == null) { Log.Warn("日历面板：主窗未建，忽略 " + path); return; }
+                            _editor.OpenPath(path);
+                        });
+                }
+                else
+                {
+                    _web.AttachPanelSource(null, "none", null);
+                    Log.Warn("日历面板：事件源未装配 —— " + (srcError ?? srcHint ?? "未配置"));
+                }
+            }
+            catch (Exception ex) { Log.Error("日历面板：装配失败 " + ex); }
+
             _web.ShowPanel(html);
         }
 

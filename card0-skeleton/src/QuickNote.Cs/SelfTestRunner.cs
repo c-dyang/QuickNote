@@ -1821,6 +1821,9 @@ namespace QuickNote.Cs
                 // 列宽对了不等于控件铺满：ContentControl 默认 Left/Top 对齐会把 WebView2 让它塌成 0，
                 // 所以再量一次面板自己的 ActualWidth（布局真的铺开了才算过）。
                 PreviewPane reopenedPane = window.CurrentPreviewPane;
+                // 2026-11-28：面板刚重建时布局还没跑完，ActualWidth 会是 0（实测 Flores 掉过）
+                // ⇒ 先强制一轮布局再量，断言量的必须是"布局之后"的真实宽度。
+                window.UpdateLayout();
                 double paneWidth = reopenedPane == null ? 0 : reopenedPane.ActualWidth;
 
                 bool toggleOk = openWidth > 100

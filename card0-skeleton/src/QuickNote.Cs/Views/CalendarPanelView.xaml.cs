@@ -1,0 +1,394 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using QuickNote.Cs.Services;
+using Wpf.Ui.Controls;
+using Button = System.Windows.Controls.Button;
+using TextBlock = System.Windows.Controls.TextBlock;
+using Ellipse = System.Windows.Shapes.Ellipse;
+using Brushes = System.Windows.Media.Brushes;
+
+namespace QuickNote.Cs.Views
+{
+    /// <summary>
+    /// 日历面板（WPF 原生）：月历格子 + 当日事件列表 + 记一笔。
+    ///
+    /// 2026-11-28 起替代 panel.html + PanelApiBridge + WebView2：
+    ///   · 面板那个 WebView2 会常驻 4 个 msedgewebview2.exe 进程（实测 ~280 MB），
+    ///     而面板只做「月历 + 当天条目」，原生控件足够；
+    ///   · 数据仍走 <see cref="IPanelEventSource"/>（CalDAV / 本地日历），不再经 HTTP bridge；
+    ///   · 点条目 → 通过 <see cref="OpenMdRequested"/> 把 md 打开（宿主接到 EditorWindow.OpenPath）。
+    /// </summary>
+    public partial class CalendarPanelView : UserControl
+    {
+        private IPanelEventSource _source;
+        private DateTime _month;                 // 当月 1 号
+        private DateTime _selected;              // 选中日
+        private PanelQueryResult _data;
+        private readonly Dictionary<string, DayCell> _cells = new Dictionary<string, DayCell>(StringComparer.Ordinal);
+
+        /// <summary>点击条目要打开 md 时回调宿主（参数：md 路径，可为 WebDAV URL 或本地路径）。</summary>
+        internal Action<string> OpenMdRequested { get; set; }
+
+        /// <summary>条目所属源（用于填 Path/uid 调试）。</summary>
+        internal string SourceKind { get; set; }
+
+        public CalendarPanelView()
+        {
+            InitializeComponent();
+
+            var today = DateTime.Today;
+            _month = new DateTime(today.Year, today.Month, 1);
+            _selected = today;
+
+            BuildDayCells();
+            RenderMonth();
+            RenderDay();
+        }
+
+        /// <summary>装配数据源；宿主在每次显示面板时调用（配置可能已变）。</summary>
+        internal async Task AttachAsync(IPanelEventSource source, string sourceKind)
+        {
+            _source = source;
+            SourceKind = sourceKind;
+            await ReloadAsync().ConfigureAwait(true);
+        }
+
+        // ---------------- 月历格子 ----------------
+
+        private sealed class DayCell
+        {
+            public Button Host;
+            public TextBlock DayText;
+            public Ellipse Dot;
+            public DateTime Date;
+        }
+
+        private void BuildDayCells()
+        {
+            DayGrid.Children.Clear();
+            _cells.Clear();
+
+            for (int i = 0; i < 42; i++)
+            {
+                var day = new TextBlock { FontSize = 12, HorizontalAlignment = HorizontalAlignment.Center };
+                var dot = new Ellipse
+                {
+                    Width = 4,
+                    Height = 4,
+                    Margin = new Thickness(0, 2, 0, 0),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    Fill = (Brush)Application.Current.Resources["AccentTextFillColorPrimaryBrush"],
+                    Visibility = Visibility.Collapsed
+                };
+                var stack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+                stack.Children.Add(day);
+                stack.Children.Add(dot);
+
+                var btn = new Button
+                {
+                    Content = stack,
+                    Margin = new Thickness(1),
+                    Padding = new Thickness(0),
+                    MinHeight = 26,
+                    Background = Brushes.Transparent,
+                    BorderThickness = new Thickness(1),
+                    BorderBrush = Brushes.Transparent,
+                    HorizontalContentAlignment = HorizontalAlignment.Center,
+                    VerticalContentAlignment = VerticalAlignment.Center,
+                    Focusable = false
+                };
+                var cell = new DayCell { Host = btn, DayText = day, Dot = dot };
+                btn.Tag = cell;
+                btn.Click += OnDayClick;
+                DayGrid.Children.Add(btn);
+                _cells["#" + i] = cell;
+            }
+        }
+
+        private void RenderMonth()
+        {
+            MonthLabel.Text = _month.ToString("yyyy 年 M 月", CultureInfo.InvariantCulture);
+
+            // 周一为一周起点：回退到当月 1 号所在周的周一
+            int back = ((int)_month.DayOfWeek + 6) % 7;
+            DateTime first = _month.AddDays(-back);
+
+            for (int i = 0; i < 42; i++)
+            {
+                DayCell cell = _cells["#" + i];
+                DateTime d = first.AddDays(i);
+                cell.Date = d;
+                cell.DayText.Text = d.Day.ToString(CultureInfo.InvariantCulture);
+
+                bool inMonth = d.Month == _month.Month && d.Year == _month.Year;
+                cell.DayText.Foreground = inMonth
+                    ? (Brush)Application.Current.Resources["TextFillColorPrimaryBrush"]
+                    : (Brush)Application.Current.Resources["TextFillColorTertiaryBrush"];
+
+                bool isToday = d.Date == DateTime.Today;
+                bool isSelected = d.Date == _selected.Date;
+
+                cell.Host.BorderBrush = isSelected
+                    ? (Brush)Application.Current.Resources["AccentFillColorDefaultBrush"]
+                    : Brushes.Transparent;
+                cell.Host.Background = isSelected
+                    ? (Brush)Application.Current.Resources["SubtleFillColorSecondaryBrush"]
+                    : Brushes.Transparent;
+
+                if (isToday && !isSelected)
+                {
+                    cell.Host.BorderBrush = (Brush)Application.Current.Resources["AccentTextFillColorPrimaryBrush"];
+                }
+
+                // 事件小点：由后端 dots 决定
+                int count = 0;
+                if (_data != null && _data.Dots != null)
+                {
+                    _data.Dots.TryGetValue(d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), out count);
+                }
+                cell.Dot.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            }
+        }
+
+        private void RenderDay()
+        {
+            DayLabel.Text = _selected.ToString("M 月 d 日 dddd", CultureInfo.GetCultureInfo("zh-CN"));
+            EventList.Children.Clear();
+
+            string want = _selected.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            var items = new List<PanelEventItem>();
+            if (_data != null && _data.Events != null)
+            {
+                foreach (PanelEventItem e in _data.Events)
+                {
+                    if (e != null && string.Equals(e.Date, want, StringComparison.Ordinal)) items.Add(e);
+                }
+            }
+            items.Sort((a, b) =>
+            {
+                int aa = a.AllDay ? 0 : 1, bb = b.AllDay ? 0 : 1;
+                if (aa != bb) return aa - bb;
+                return string.CompareOrdinal(a.Start ?? string.Empty, b.Start ?? string.Empty);
+            });
+
+            if (items.Count == 0)
+            {
+                string empty = _data != null && _data.Configured == false
+                    ? "后端没配置（设置 → 本地）"
+                    : "这一天还没有安排";
+                EventList.Children.Add(new TextBlock
+                {
+                    Text = empty,
+                    FontSize = 12,
+                    Margin = new Thickness(2, 4, 2, 4),
+                    Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+                });
+                return;
+            }
+
+            foreach (PanelEventItem e in items)
+            {
+                EventList.Children.Add(BuildEventRow(e));
+            }
+        }
+
+        private UIElement BuildEventRow(PanelEventItem e)
+        {
+            var row = new Button
+            {
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                Background = Brushes.Transparent,
+                BorderThickness = new Thickness(0),
+                Padding = new Thickness(2, 3, 2, 3),
+                Margin = new Thickness(0, 1, 0, 1),
+                Cursor = Cursors.Hand,
+                Tag = e
+            };
+            row.Click += OnEventClick;
+
+            var grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(52) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var time = new TextBlock
+            {
+                Text = e.AllDay ? "全天" : ShortTime(e.Start),
+                FontSize = 11,
+                VerticalAlignment = VerticalAlignment.Center,
+                Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+            };
+            Grid.SetColumn(time, 0);
+            grid.Children.Add(time);
+
+            var summary = new TextBlock
+            {
+                Text = string.IsNullOrWhiteSpace(e.Summary) ? "（无标题）" : e.Summary,
+                FontSize = 12,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            Grid.SetColumn(summary, 1);
+            grid.Children.Add(summary);
+
+            // 绑定状态：bound=有 md，missing=绑了但文件没了，orphan=事件侧有标记但找不到 md
+            if (!string.IsNullOrWhiteSpace(e.Binding))
+            {
+                var badge = new TextBlock
+                {
+                    Text = e.Binding == "bound" ? "md" : e.Binding,
+                    FontSize = 10,
+                    Margin = new Thickness(6, 0, 0, 0),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Foreground = e.Binding == "bound"
+                        ? (Brush)Application.Current.Resources["AccentTextFillColorPrimaryBrush"]
+                        : (Brush)Application.Current.Resources["TextFillColorTertiaryBrush"]
+                };
+                Grid.SetColumn(badge, 2);
+                grid.Children.Add(badge);
+            }
+
+            row.Content = grid;
+            return row;
+        }
+
+        private static string ShortTime(string start)
+        {
+            if (string.IsNullOrWhiteSpace(start)) return "";
+            // 后端给的是 HH:mm 或完整时间串，取前 5 个字符即可
+            return start.Length >= 5 ? start.Substring(0, 5) : start;
+        }
+
+        // ---------------- 数据加载 ----------------
+
+        internal async Task ReloadAsync()
+        {
+            if (_source == null)
+            {
+                RenderMonth();
+                RenderDay();
+                return;
+            }
+
+            try
+            {
+                DateTime from = _month.AddDays(-7);
+                DateTime to = _month.AddMonths(1).AddDays(14);
+                _data = await _source.ListAsync(from, to).ConfigureAwait(true);
+                Log.Info("日历面板：加载完成 事件=" + (_data == null ? 0 : _data.Events.Count)
+                         + " 区间=" + from.ToString("yyyy-MM-dd") + "~" + to.ToString("yyyy-MM-dd")
+                         + " 源=" + (SourceKind ?? "?"));
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("日历面板：加载失败 " + ex.Message);
+                _data = null;
+            }
+
+            RenderMonth();
+            RenderDay();
+        }
+
+        // ---------------- 交互 ----------------
+
+        private async void OnPrevClick(object sender, RoutedEventArgs e)
+        {
+            _month = _month.AddMonths(-1);
+            RenderMonth();
+            await ReloadAsync().ConfigureAwait(true);
+        }
+
+        private async void OnNextClick(object sender, RoutedEventArgs e)
+        {
+            _month = _month.AddMonths(1);
+            RenderMonth();
+            await ReloadAsync().ConfigureAwait(true);
+        }
+
+        private async void OnTodayClick(object sender, RoutedEventArgs e)
+        {
+            _selected = DateTime.Today;
+            _month = new DateTime(_selected.Year, _selected.Month, 1);
+            await ReloadAsync().ConfigureAwait(true);
+        }
+
+        private void OnDayClick(object sender, RoutedEventArgs e)
+        {
+            var btn = sender as Button;
+            var cell = btn == null ? null : btn.Tag as DayCell;
+            if (cell == null) return;
+
+            _selected = cell.Date;
+            if (_selected.Month != _month.Month || _selected.Year != _month.Year)
+            {
+                _month = new DateTime(_selected.Year, _selected.Month, 1);
+                RenderMonth();
+            }
+            RenderMonth();
+            RenderDay();
+        }
+
+        /// <summary>点条目：有 md 就开；没有就给提示（不弹窗打断）。</summary>
+        private void OnEventClick(object sender, RoutedEventArgs e)
+        {
+            var btn = sender as Button;
+            var item = btn == null ? null : btn.Tag as PanelEventItem;
+            if (item == null) return;
+
+            string target = item.Path;
+            if (string.IsNullOrWhiteSpace(target))
+            {
+                Log.Info("日历面板：条目没有 md 路径，忽略 uid=" + (item.Uid ?? "?") + " summary=" + (item.Summary ?? "?"));
+                return;
+            }
+
+            Action<string> open = OpenMdRequested;
+            if (open == null)
+            {
+                Log.Warn("日历面板：宿主未接线 OpenMdRequested，path=" + target);
+                return;
+            }
+
+            Log.Info("日历面板：打开 md " + target + "（uid=" + (item.Uid ?? "-") + "）");
+            open(target);
+        }
+
+        private async void OnQuickAddClick(object sender, RoutedEventArgs e)
+        {
+            await QuickAddAsync().ConfigureAwait(true);
+        }
+
+        private async void OnQuickAddKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+        {
+            if (e.Key != Key.Enter) return;
+            e.Handled = true;
+            await QuickAddAsync().ConfigureAwait(true);
+        }
+
+        private async Task QuickAddAsync()
+        {
+            string summary = (QuickAddBox.Text ?? string.Empty).Trim();
+            if (summary.Length == 0) return;
+            if (_source == null) { Log.Warn("日历面板：没有数据源，记一笔被忽略"); return; }
+
+            try
+            {
+                string date = _selected.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                string uid = await _source.CreateAsync(date, summary, null).ConfigureAwait(true);
+                Log.Info("日历面板：记一笔成功 date=" + date + " uid=" + uid + " summary=" + summary);
+                QuickAddBox.Text = string.Empty;
+                await ReloadAsync().ConfigureAwait(true);
+            }
+            catch (Exception ex)
+            {
+                Log.Error("日历面板：记一笔失败 " + ex);
+            }
+        }
+    }
+}

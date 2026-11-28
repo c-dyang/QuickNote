@@ -173,14 +173,32 @@ namespace QuickNote.Cs.Services
         private static readonly Regex JsonStringPattern =
             new Regex("\"([^\"\\\\]+)\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"", RegexOptions.Compiled);
 
-        private readonly QuickNoteConfig _config;
+        // 2026-11-28（真机 bug）：这里原来持有的是**启动那一刻的配置快照**（AppShell 里 QuickNoteConfig.Load()），
+        // 而设置窗改的是 EditorWindow 自己那份并写盘 —— 两份实例不同步，于是「设置里 CalDAV 明明拉到了 7 个日历，
+        // 面板却回落到 webdav.*（63505）报『日历不存在: bfkrxg』」。改成每次用时现取当前配置。
+        private readonly Func<QuickNoteConfig> _configSource;
         private CoreWebView2 _core;
         private bool _attached;
 
+        /// <summary>兼容入口：传固定实例（自检/单测用），内部包成一个常量取值函数。</summary>
         public PanelApiBridge(QuickNoteConfig config)
+            : this((Func<QuickNoteConfig>)(() => config))
         {
-            if (config == null) throw new ArgumentNullException("config");
-            _config = config;
+        }
+
+        /// <summary>正式入口：传取值函数，保证每次解析都用**当前**配置（设置保存后即生效）。</summary>
+        public PanelApiBridge(Func<QuickNoteConfig> configSource)
+        {
+            _configSource = configSource ?? (() => null);
+            InitCore();
+        }
+
+        /// <summary>当前配置（可能为 null）。所有读取都走它，禁止再缓存实例。</summary>
+        private QuickNoteConfig Cfg { get { return _configSource(); } }
+
+        /// <summary>保留空实现：早期 ctor 里的初始化已合并进两个构造函数。</summary>
+        private void InitCore()
+        {
         }
 
         /// <summary>selftest 用：当前配置是否启用了面板后端（journal_dir 非空且值合法）。</summary>
@@ -399,7 +417,7 @@ namespace QuickNote.Cs.Services
             int at = u.IndexOf('@');
             if (at > 0) u = u.Substring(0, at);           // 去掉展开后缀 @yyyymmdd or @host
 
-            string dir = MdJournalSource.NormalizeDir(_config.JournalDir);
+            string dir = MdJournalSource.NormalizeDir(Cfg.JournalDir);
             if (u.StartsWith("qn-local:", StringComparison.OrdinalIgnoreCase))
             {
                 string slug = u.Substring("qn-local:".Length);
@@ -408,6 +426,12 @@ namespace QuickNote.Cs.Services
             // 日历事件 uid：没有直接映射，交给上层用 store 搜索（返回 uid 本身，宿主会提示）
             return null;
         }
+        /// <summary>2026-11-28：给原生日历面板取当前事件源（与 HTTP 端点共用同一套解析）。</summary>
+        internal bool TryResolveSourceForPanel(out IPanelEventSource source, out string error, out string hint)
+        {
+            return TryResolveSource(out source, out error, out hint);
+        }
+
         private async Task<PanelApiResponse> HandleCreateAsync(string body)
         {
             // 2026-11-28：加事件必须留痕 —— 面板"记一笔"没反应时，靠这条日志区分
@@ -489,14 +513,14 @@ namespace QuickNote.Cs.Services
             error = null;
             hint = null;
 
-            string dir = MdJournalSource.NormalizeDir(_config.JournalDir);
+            string dir = MdJournalSource.NormalizeDir(Cfg.JournalDir);
             if (dir.Length == 0)                              // 默认关闭
             {
                 hint = UnconfiguredHint;
                 return false;
             }
 
-            string kind = (_config.JournalSource ?? "md").Trim().ToLowerInvariant();
+            string kind = (Cfg.JournalSource ?? "md").Trim().ToLowerInvariant();
             if (kind.Length == 0) kind = "md";
 
             if (kind == "caldav")
@@ -511,7 +535,7 @@ namespace QuickNote.Cs.Services
             }
 
             // 卡P3：落盘后端。非法值配置层已 Warn 并回落 local，这里只做防御
-            string backend = (_config.JournalBackend ?? MdJournalSource.BackendLocal).Trim().ToLowerInvariant();
+            string backend = (Cfg.JournalBackend ?? MdJournalSource.BackendLocal).Trim().ToLowerInvariant();
             if (backend.Length == 0) backend = MdJournalSource.BackendLocal;
             if (backend != MdJournalSource.BackendLocal && backend != MdJournalSource.BackendWebDav)
             {
@@ -525,15 +549,15 @@ namespace QuickNote.Cs.Services
                 return TryResolveWebDavSource(dir, out store, out md, out error, out hint);
             }
 
-            if (_config.LocalStore == null)
+            if (Cfg.LocalStore == null)
             {
                 error = "本地根不可用（检查 local_root）";
                 return false;
             }
 
-            store = _config.LocalStore;
+            store = Cfg.LocalStore;
             md = new MdJournalSource(store, dir, null,
-                                     _config.JournalNaming, _config.JournalBody,
+                                     Cfg.JournalNaming, Cfg.JournalBody,
                                      MdJournalSource.BackendLocal);
             return true;
         }
@@ -553,22 +577,22 @@ namespace QuickNote.Cs.Services
             error = null;
             hint = null;
 
-            string backend = QuickNoteConfig.NormalizeCalendarBackend(_config.CalendarBackend);
+            string backend = QuickNoteConfig.NormalizeCalendarBackend(Cfg.CalendarBackend);
             if (backend == "none") return true;
 
-            string dir = MdJournalSource.NormalizeDir(_config.JournalDir);
-            string calendarId = (_config.CalendarId ?? string.Empty).Trim();
+            string dir = MdJournalSource.NormalizeDir(Cfg.JournalDir);
+            string calendarId = (Cfg.CalendarId ?? string.Empty).Trim();
 
             if (backend == "local")
             {
                 // 卡N：先按 calendar_location 校验「ICS 放哪」，缺键一律 configured:false + hint，
                 // 绝不偷偷回落本地（会撒错地方，链接与落点又对不上）。
-                string location = QuickNoteConfig.NormalizeCalendarLocation(_config.CalendarLocation);
+                string location = QuickNoteConfig.NormalizeCalendarLocation(Cfg.CalendarLocation);
                 if (location == "webdav")
                 {
-                    string davUrl = (_config.WebDavUrl ?? string.Empty).Trim();
-                    string davUser = (_config.WebDavUser ?? string.Empty).Trim();
-                    string davRoot = (_config.WebDavRoot ?? string.Empty).Trim();
+                    string davUrl = (Cfg.WebDavUrl ?? string.Empty).Trim();
+                    string davUser = (Cfg.WebDavUser ?? string.Empty).Trim();
+                    string davRoot = (Cfg.WebDavRoot ?? string.Empty).Trim();
                     if (davUrl.Length == 0 || davUser.Length == 0 || davRoot.Length == 0)
                     {
                         hint = LocalCalendarWebDavUnconfiguredHint;
@@ -577,7 +601,7 @@ namespace QuickNote.Cs.Services
                 }
                 else
                 {
-                    if (string.IsNullOrWhiteSpace(_config.LocalRootRaw) || _config.LocalStore == null)
+                    if (string.IsNullOrWhiteSpace(Cfg.LocalRootRaw) || Cfg.LocalStore == null)
                     {
                         hint = LocalCalendarRootUnconfiguredHint;
                         return false;
@@ -592,13 +616,13 @@ namespace QuickNote.Cs.Services
                 {
                     try
                     {
-                        local = LocalCalendarFactory(_config);
+                        local = LocalCalendarFactory(Cfg);
                     }
                     catch (Exception ex)
                     {
                         // 构造失败 / store 抛异常 ⇒ 退回 md 源（不把异常丢给 UI）；口令不进日志
                         Log.Warn("面板后端：本机日历层创建失败（退回 md）：location=" + location
-                                 + " dir=" + QuickNoteConfig.NormalizeCalendarDir(_config.CalendarDir)
+                                 + " dir=" + QuickNoteConfig.NormalizeCalendarDir(Cfg.CalendarDir)
                                  + "：" + ex.Message);
                     }
                 }
@@ -607,7 +631,7 @@ namespace QuickNote.Cs.Services
                 {
                     // 口令一个字节都不落盘：日志只到位置 / 目录 / 日历 id
                     Log.Info("面板后端：calendar_backend=local location=" + location
-                             + " dir=" + QuickNoteConfig.NormalizeCalendarDir(_config.CalendarDir)
+                             + " dir=" + QuickNoteConfig.NormalizeCalendarDir(Cfg.CalendarDir)
                              + " calendar=" + localCalendarId);
                 }
 
@@ -618,15 +642,15 @@ namespace QuickNote.Cs.Services
 
             // backend == caldav
             // 2026-11-28：优先用 caldav.* 独立三键；任一为空 ⇒ 回落 webdav.*（兼容只配了 WebDAV 的旧配置）。
-            string url = (_config.CalDavUrl ?? string.Empty).Trim();
-            string user = (_config.CalDavUser ?? string.Empty).Trim();
-            string password = _config.CalDavPassword ?? string.Empty;
+            string url = (Cfg.CalDavUrl ?? string.Empty).Trim();
+            string user = (Cfg.CalDavUser ?? string.Empty).Trim();
+            string password = Cfg.CalDavPassword ?? string.Empty;
             bool caldavOwn = url.Length > 0 && user.Length > 0 && password.Length > 0;
             if (!caldavOwn)
             {
-                url = (_config.WebDavUrl ?? string.Empty).Trim();
-                user = (_config.WebDavUser ?? string.Empty).Trim();
-                password = _config.WebDavPassword ?? string.Empty;
+                url = (Cfg.WebDavUrl ?? string.Empty).Trim();
+                user = (Cfg.WebDavUser ?? string.Empty).Trim();
+                password = Cfg.WebDavPassword ?? string.Empty;
             }
 
             if (url.Length == 0 || user.Length == 0 || password.Length == 0)
@@ -641,12 +665,12 @@ namespace QuickNote.Cs.Services
 
                 // 2026-11-28：同步日历是**列表**（勾选的都显示），写落到默认日历。
                 // 旧配置只有一个 calendar_id：把它当唯一同步项，行为不变。
-                IList<string> syncIds = _config.CalDavSyncIds;
+                IList<string> syncIds = Cfg.CalDavSyncIds;
                 Log.Info("面板后端：配置 sync=" + (syncIds == null ? 0 : syncIds.Count) + " 个["
                          + (syncIds == null ? string.Empty : string.Join(",", syncIds)) + "] default="
-                         + ((_config.CalDavDefaultId ?? string.Empty).Length == 0 ? "<空>" : _config.CalDavDefaultId)
+                         + ((Cfg.CalDavDefaultId ?? string.Empty).Length == 0 ? "<空>" : Cfg.CalDavDefaultId)
                          + " calendar_id=" + (calendarId.Length == 0 ? "<空>" : calendarId));
-                string defaultId = (_config.CalDavDefaultId ?? string.Empty).Trim();
+                string defaultId = (Cfg.CalDavDefaultId ?? string.Empty).Trim();
                 if (syncIds != null && syncIds.Count > 0)
                 {
                     cal = new MultiCalendarService(cal, syncIds, defaultId);
@@ -685,9 +709,9 @@ namespace QuickNote.Cs.Services
             error = null;
             hint = null;
 
-            string url = (_config.WebDavUrl ?? string.Empty).Trim();
-            string user = (_config.WebDavUser ?? string.Empty).Trim();
-            string root = (_config.WebDavRoot ?? string.Empty).Trim();
+            string url = (Cfg.WebDavUrl ?? string.Empty).Trim();
+            string user = (Cfg.WebDavUser ?? string.Empty).Trim();
+            string root = (Cfg.WebDavRoot ?? string.Empty).Trim();
 
             if (url.Length == 0 || user.Length == 0 || root.Length == 0)
             {
@@ -698,11 +722,11 @@ namespace QuickNote.Cs.Services
             try
             {
                 IFileStore webdavStore = new FileStoreFactory()
-                    .CreateWebDav(url, user, _config.WebDavPassword ?? string.Empty, root);
+                    .CreateWebDav(url, user, Cfg.WebDavPassword ?? string.Empty, root);
                 store = webdavStore;
 
                 source = new MdJournalSource(webdavStore, dir, BuildLinkBase(dir),
-                                             _config.JournalNaming, _config.JournalBody,
+                                             Cfg.JournalNaming, Cfg.JournalBody,
                                              MdJournalSource.BackendWebDav);
                 Log.Info("面板后端：journal_backend=webdav url=" + url + " user=" + user
                          + " root=" + root + " dir=" + dir);
@@ -723,8 +747,8 @@ namespace QuickNote.Cs.Services
         /// </summary>
         private string BuildLinkBase(string dir)
         {
-            string url = (_config.WebDavUrl ?? string.Empty).Trim();
-            string root = (_config.WebDavRoot ?? string.Empty).Trim();
+            string url = (Cfg.WebDavUrl ?? string.Empty).Trim();
+            string root = (Cfg.WebDavRoot ?? string.Empty).Trim();
             if (url.Length == 0 || root.Length == 0) return null;
 
             return url.TrimEnd('/') + "/" + root.Trim('/') + "/" + dir;

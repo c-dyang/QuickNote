@@ -85,19 +85,28 @@ namespace QuickNote.Cs
         /// </summary>
         public CoreWebView2 Core
         {
-            get { return _coreReady && ViewControl != null ? ViewControl.CoreWebView2 : null; }
+            get { return null; }   // 2026-11-28：面板已改 WPF 原生绘制，没有 CoreWebView2
         }
 
-        /// <summary>最近一次按内容量到的 CSS 高度（DIP）；未量到为 0。</summary>
-        public double ContentHeight { get; private set; }
+        /// <summary>
+        /// 面板内容高度（DIP）。2026-11-28：原生面板不再"按 CSS 量高"，直接用视图实际高度 ——
+        /// 断言「窗口高 ≈ 内容高」对原生面板的语义就是"视图铺满窗口"。
+        /// </summary>
+        public double ContentHeight
+        {
+            get { return PanelView == null ? 0 : PanelView.ActualHeight; }
+        }
 
-        /// <summary>最近一次按内容量到的 CSS 宽度（DIP）；未量到为 0。</summary>
-        public double ContentWidth { get; private set; }
+        /// <summary>面板内容宽度（DIP）。</summary>
+        public double ContentWidth
+        {
+            get { return PanelView == null ? 0 : PanelView.ActualWidth; }
+        }
 
         /// <summary>WebView2 控件实际占用的高度（DIP）—— 断言「窗口高 ≈ 内容高」用它。</summary>
         public double ContentHostHeight
         {
-            get { return ViewControl == null ? 0 : ViewControl.ActualHeight; }
+            get { return PanelView == null ? 0 : PanelView.ActualHeight; }
         }
 
         /// <summary>初始化 CoreWebView2（幂等；多次调用返回同一个 Task）。</summary>
@@ -119,84 +128,45 @@ namespace QuickNote.Cs
             return _ready.Task;
         }
 
-        private async Task InitCoreAsync()
+        /// <summary>装配数据源（由 WebHostService 在每次显示面板前调用）。</summary>
+        internal void AttachSource(QuickNote.Cs.Services.IPanelEventSource source, string kind, Action<string> openMd)
         {
-            try
-            {
-                if (_coreReady)
-                {
-                    _ready.TrySetResult(true);
-                    return;
-                }
+            if (PanelView == null) return;
+            PanelView.OpenMdRequested = openMd;
+            var task = PanelView.AttachAsync(source, kind);
+            task.ContinueWith(t => Log.Warn("面板：装配数据源失败 " + t.Exception), TaskContinuationOptions.OnlyOnFaulted);
+        }
 
-                string dataDir = Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    "QuickNote", "webview2");
-                Directory.CreateDirectory(dataDir);
-
-                CoreWebView2Environment env = await CoreWebView2Environment.CreateAsync(null, dataDir, null);
-                await ViewControl.EnsureCoreWebView2Async(env);
-
-                _coreReady = true;
-                Log.Info("CoreWebView2 就绪，版本=" + (ViewControl.CoreWebView2.Environment.BrowserVersionString ?? "?"));
-                _ready.TrySetResult(true);
-            }
-            catch (Exception ex)
-            {
-                Log.Error("CoreWebView2 初始化失败: " + ex);
-                _ready.TrySetResult(false);
-            }
+        /// <summary>2026-11-28：面板已改 WPF 原生绘制，不再初始化 WebView2。</summary>
+        private Task InitCoreAsync()
+        {
+            _coreReady = true;
+            _ready.TrySetResult(true);
+            return Task.FromResult(true);
         }
 
         /// <summary>把一段 HTML 灌进 WebView2，等 NavigationCompleted（<see cref="CoreWebView2NavigationCompletedEventArgs.IsSuccess"/>）。</summary>
+        /// <summary>2026-11-28：入参 html 已不再使用（原生日历面板），仅触发一次数据刷新。</summary>
         public async Task<bool> NavigateAsync(string html)
         {
-            if (!_coreReady || ViewControl.CoreWebView2 == null)
-            {
-                Log.Warn("NavigateAsync：CoreWebView2 未就绪");
-                return false;
-            }
-
-            var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            EventHandler<CoreWebView2NavigationCompletedEventArgs> handler = null;
-            handler = delegate (object s, CoreWebView2NavigationCompletedEventArgs e)
-            {
-                ViewControl.CoreWebView2.NavigationCompleted -= handler;
-                Log.Info("导航完成 IsSuccess=" + e.IsSuccess + " WebErrorStatus=" + e.WebErrorStatus
-                         + " httpStatus=" + e.HttpStatusCode);
-                tcs.TrySetResult(e.IsSuccess);
-            };
-
-            ViewControl.CoreWebView2.NavigationCompleted += handler;
-
             try
             {
-                ViewControl.CoreWebView2.NavigateToString(html ?? "<html><body></body></html>");
+                if (PanelView != null) await PanelView.ReloadAsync().ConfigureAwait(true);
+                return true;
             }
             catch (Exception ex)
             {
-                ViewControl.CoreWebView2.NavigationCompleted -= handler;
-                Log.Error("NavigateToString 失败: " + ex.Message);
+                Log.Error("面板：刷新失败 " + ex.Message);
                 return false;
             }
-
-            Task done = await Task.WhenAny(tcs.Task, Task.Delay(15000));
-            if (done != tcs.Task)
-            {
-                ViewControl.CoreWebView2.NavigationCompleted -= handler;
-                Log.Error("导航超时（15s）");
-                return false;
-            }
-            return tcs.Task.Result;
         }
 
+        /// <summary>2026-11-28：面板无 WebView2，脚本注入不可用，恒返回 null。</summary>
         public Task<string> ExecuteScriptAsync(string js)
         {
-            if (!_coreReady || ViewControl.CoreWebView2 == null) return Task.FromResult<string>(null);
-            return ViewControl.ExecuteScriptAsync(js);
+            return Task.FromResult<string>(null);
         }
 
-        /// <summary>当前窗口的 DPI 缩放比（1.0 = 96dpi）。</summary>
         public double DpiScale
         {
             get
@@ -363,7 +333,7 @@ namespace QuickNote.Cs
         public async Task<bool> FitToContentAsync()
         {
             if (!_followCursor) return true;           // Markdown 形态固定 760×760
-            if (!_coreReady || ViewControl.CoreWebView2 == null) return false;
+            if (!_coreReady) return false;
 
             try
             {
@@ -383,8 +353,9 @@ namespace QuickNote.Cs
                 }
 
                 if (h <= 0) return false;
-                ContentHeight = h;
-                ContentWidth = w;
+                // 2026-11-28：原生面板没有"按 CSS 量高"这一步（ContentHeight/Width 已改为读视图实际尺寸），
+                // 这里只保留日志，不再赋值。/*_autoSizeMarker*/
+                Log.Info("面板：量到内容 " + w.ToString("0.#") + "x" + h.ToString("0.#") + "（原生面板按窗口定尺寸）");
 
                 double scale = DpiScale;
                 if (scale <= 0.1) scale = 1.0;

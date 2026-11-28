@@ -25,6 +25,12 @@ namespace QuickNote.Cs.Services
         /// calendar_backend=none 时 JSON 与本字段引入前逐字节一致。
         /// </summary>
         public string Binding { get; set; }
+
+        /// <summary>
+        /// 2026-11-28：条目对应的 md（本地绝对路径优先；跨设备时是 WebDAV URL）。
+        /// md 源直接填；日历源按 front matter 的 qn-event 反查后填。空 = 这条没有 md。
+        /// </summary>
+        public string Path { get; set; }
     }
 
     /// <summary>面板的日历条目（前端 calendars[]）。</summary>

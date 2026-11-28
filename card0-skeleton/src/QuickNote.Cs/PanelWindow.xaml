@@ -3,6 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
         xmlns:wv2="clr-namespace:Microsoft.Web.WebView2.Wpf;assembly=Microsoft.Web.WebView2.Wpf"
+        xmlns:views="clr-namespace:QuickNote.Cs.Views"
         Title="QuickNote 面板"
         Width="380" Height="620"
         MinWidth="240" MinHeight="200"
@@ -31,6 +32,7 @@
         <ui:TitleBar x:Name="Caption" Grid.Row="0" Title="日历"
                      ShowMinimize="False" ShowMaximize="False" ShowClose="True"
                      Height="32" />
-        <wv2:WebView2 x:Name="ViewControl" Grid.Row="1" />
+        <!-- 2026-11-28：面板改 **WPF 原生绘制**，不再用 WebView2（省掉 4 个 msedgewebview2 进程 ≈ 280MB） -->
+        <views:CalendarPanelView x:Name="PanelView" Grid.Row="1" />
     </Grid>
 </ui:FluentWindow>

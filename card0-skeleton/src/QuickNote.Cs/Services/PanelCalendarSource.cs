@@ -136,6 +136,29 @@ namespace QuickNote.Cs.Services
                 events.Add(item);
             }
 
+            // 2026-11-28：日历事件本身没有 md 路径 —— 用 md 侧的 uid→Path 反查补上，
+            // 这样面板点日历条目也能直接打开对应 md（以前只能跳 md 源条目）。
+            var mdPathByUid = new Dictionary<string, string>(StringComparer.Ordinal);
+            if (mdResult != null && mdResult.Events != null)
+            {
+                for (int i = 0; i < mdResult.Events.Count; i++)
+                {
+                    PanelEventItem mi = mdResult.Events[i];
+                    if (mi == null || string.IsNullOrEmpty(mi.Uid) || string.IsNullOrEmpty(mi.Path)) continue;
+                    mdPathByUid[mi.Uid] = mi.Path;
+                }
+            }
+            if (events != null)
+            {
+                for (int i = 0; i < events.Count; i++)
+                {
+                    PanelEventItem ci = events[i];
+                    if (ci == null || string.IsNullOrEmpty(ci.Uid)) continue;
+                    string p;
+                    if (mdPathByUid.TryGetValue(ci.Uid, out p)) ci.Path = p;
+                }
+            }
+
             // md 里有、日历里没有 ⇒ orphan（内容不丢，仍出现在结果里）
             for (int i = 0; i < mdResult.Events.Count; i++)
             {
@@ -152,6 +175,7 @@ namespace QuickNote.Cs.Services
                     AllDay = mdItem.AllDay,
                     Start = mdItem.Start
                 };
+                orphan.Path = mdItem.Path;   // 2026-11-28：orphan 也保住 md 路径，面板可点开
                 orphan.Binding = PimBinding.TextOf(BindingState.Orphan);
                 events.Add(orphan);
             }

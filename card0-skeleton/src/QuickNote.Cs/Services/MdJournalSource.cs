@@ -190,12 +190,14 @@ namespace QuickNote.Cs.Services
                 }
 
                 string dateText = date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                // 2026-11-28：条目要记住自己来自哪个 md（面板点击 → 打开它）
+                string mdPath = entry.Path;
 
                 // 卡P2 一天一文件：一个文件里可能有多条 ⇒ 按条目分别产出事件
                 if (dayMatch.Success)
                 {
                     int before = events.Count;
-                    AddDayEntries(events, text, dateText);
+                    AddDayEntries(events, text, dateText, mdPath);
                     if (events.Count > before) continue;
 
                     // 没有条目小锚（用户手写/别的工具生成）⇒ 按单条兜底，uid 用文件锚
@@ -212,7 +214,8 @@ namespace QuickNote.Cs.Services
                         Summary = daySummary,
                         Date = dateText,
                         AllDay = true,
-                        Start = null
+                        Start = null,
+                        Path = mdPath
                     });
                     continue;
                 }
@@ -231,7 +234,8 @@ namespace QuickNote.Cs.Services
                     Summary = summary,
                     Date = dateText,
                     AllDay = true,
-                    Start = null
+                    Start = null,
+                    Path = mdPath
                 });
             }
 
@@ -625,7 +629,7 @@ namespace QuickNote.Cs.Services
         /// 卡P2 列表用：把一个 <c>&lt;date&gt;.md</c> 拆成多条事件（按 <c>---</c> 分隔 + 条目小锚定界）。
         /// 没有小锚的块直接跳过（调用方会按单条兜底）。
         /// </summary>
-        private static void AddDayEntries(List<PanelEventItem> events, string text, string dateText)
+        private static void AddDayEntries(List<PanelEventItem> events, string text, string dateText, string mdPath)
         {
             if (events == null || string.IsNullOrEmpty(text)) return;
 
@@ -652,7 +656,8 @@ namespace QuickNote.Cs.Services
                     Summary = summary,
                     Date = dateText,
                     AllDay = true,
-                    Start = null
+                    Start = null,
+                    Path = mdPath
                 });
             }
         }
