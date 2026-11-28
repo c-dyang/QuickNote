@@ -72,8 +72,16 @@ namespace QuickNote.Cs
                 Sample(++step, "preview-open docs=" + DocCount(window) + " preview=" + PaneSize(window));
 
                 window.ClosePreviewPane();
-                await SettleAsync(500).ConfigureAwait(true);
+                await SettleAsync(800).ConfigureAwait(true);
                 Sample(++step, "preview-closed preview=" + PaneSize(window));
+
+                // 第二轮开关：验证「关了能不能回到基线」（用户报的就是这个）
+                await window.PreviewCurrentTabAsync().ConfigureAwait(true);
+                await SettleAsync(600).ConfigureAwait(true);
+                Sample(++step, "preview-open #2");
+                window.ClosePreviewPane();
+                await SettleAsync(800).ConfigureAwait(true);
+                Sample(++step, "preview-closed #2 preview=" + PaneSize(window));
 
                 // 2026-11-28：面板步骤在无人值守环境下会挂住（PanelWindow 的预热/失焦逻辑等激活事件），
                 // 先从探针里摘掉；面板口径改为在真实运行时用 --mem-probe 之外的方式采。

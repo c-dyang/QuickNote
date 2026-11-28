@@ -282,6 +282,23 @@ namespace QuickNote.Cs.Views
             return start.Length >= 5 ? start.Substring(0, 5) : start;
         }
 
+        /// <summary>
+        /// 2026-11-28（用户纠正）：面板隐藏/关闭时释放持有的数据与视图子元素 ——
+        /// 之前面板关了 `_data`（事件列表）与列表控件都还在，属于「开了就进内存、关了不回收」。
+        /// 下次显示会重新加载（ReloadAsync 本来就缓存优先）。
+        /// </summary>
+        internal void Release()
+        {
+            try
+            {
+                _data = null;
+                if (EventList != null) EventList.Children.Clear();
+                if (DayLabel != null) DayLabel.Text = string.Empty;
+                Log.Info("日历面板：已释放数据与视图");
+            }
+            catch (Exception ex) { Log.Warn("日历面板：释放失败 " + ex.Message); }
+        }
+
         // ---------------- 数据加载 ----------------
 
         internal async Task ReloadAsync()

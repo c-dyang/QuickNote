@@ -1513,6 +1513,21 @@ namespace QuickNote.Cs
             PreviewPane pane = _previewPane;
             _previewPane = null;
             PreviewHost.Content = null;
+            // 2026-11-28（用户纠正）：宿主也要清干净，并强制一轮布局 + 延后一次 GC，
+            // 否则「关掉预览内存还在」（FlowDocument 与 MdXaml 内部缓存要等 GC 才放）。
+            try
+            {
+                PreviewHost.UpdateLayout();
+                Dispatcher.BeginInvoke(new Action(delegate
+                {
+                    GC.Collect();
+                    GC.WaitForPendingFinalizers();
+                    GC.Collect();
+                    Native.NativeMemory.TrimWorkingSet();   // 把工作集还给系统，任务管理器里能看到掉回去
+                    Log.Info("预览：已回收（force GC + trim working set）");
+                }), System.Windows.Threading.DispatcherPriority.Background);
+            }
+            catch { }
 
             if (pane != null)
             {

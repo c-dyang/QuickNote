@@ -219,12 +219,32 @@ namespace QuickNote.Cs.Views
             if (_disposed) return;
             _disposed = true;
 
+            // 2026-11-28（用户纠正）：关闭预览必须**真的回收** —— 之前只清了 Markdown 字符串，
+            // FlowDocument / 渲染树 / 查看器子窗口都还挂着，所以「开了就进内存、关了不掉」。
             try { KillShellProcess(); } catch { }
+
             try
             {
-                if (Viewer != null) Viewer.Markdown = string.Empty;
+                if (_childHost != null)
+                {
+                    if (Content is System.Windows.Controls.Grid g) g.Children.Remove(_childHost);
+                    _childHost = null;
+                }
             }
             catch { }
+
+            try
+            {
+                if (Viewer != null)
+                {
+                    Viewer.Markdown = null;          // 断掉输入文本
+                    Viewer.Document = null;          // 关键：放掉排版结果（FlowDocument 整棵树）
+                }
+            }
+            catch { }
+
+            _renderedMarkdown = null;
+            _shellDoc = null;
         }
     }
 }

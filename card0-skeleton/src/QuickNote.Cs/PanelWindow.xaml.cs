@@ -55,12 +55,19 @@ namespace QuickNote.Cs
         }
 
         /// <summary>失焦即隐藏（面板模式）。Markdown 模式走同一窗口，稍后也按此收。</summary>
+        /// <summary>2026-11-28（用户纠正）：面板收起即释放数据，别让「关了还在内存里」。</summary>
+        private void ReleasePanelView()
+        {
+            try { if (PanelView != null) PanelView.Release(); } catch { }
+        }
+
         private void OnDeactivatedHide(object sender, EventArgs e)
         {
             Dispatcher.BeginInvoke(new Action(delegate
             {
                 if (!IsVisible || IsActive) return;
                 Hide();
+                ReleasePanelView();
                 Log.Info("面板：失焦自动隐藏");
             }), System.Windows.Threading.DispatcherPriority.Background);
         }
