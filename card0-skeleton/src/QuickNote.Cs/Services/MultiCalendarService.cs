@@ -49,20 +49,52 @@ namespace QuickNote.Cs.Services
         public async Task<IReadOnlyList<CalendarEventDto>> GetEventsAsync(
             string calendarId, DateTimeOffset from, DateTimeOffset to, CancellationToken ct = default)
         {
-            var merged = new List<CalendarEventDto>();
-            foreach (string id in _syncIds)
+            // 2026-11-28（②）：原来 4 个日历**串行**拉，一个卡住全体等 —— 实测 coemih 30s 超时
+            // 把首屏拖到 34s。改成并行 + 单日历超时（8s），先到的先显示。
+            const int PerCalendarTimeoutMs = 8000;
+
+            var ids = _syncIds != null && _syncIds.Count > 0
+                ? _syncIds.ToList()
+                : new List<string> { WriteTarget };
+
+            var tasks = new List<Task<IReadOnlyList<CalendarEventDto>>>(ids.Count);
+            foreach (string id in ids)
             {
-                try
+                string cal = id;
+                tasks.Add(Task.Run(async delegate
                 {
-                    IReadOnlyList<CalendarEventDto> part = await _inner
-                        .GetEventsAsync(id, from, to, ct).ConfigureAwait(false);
-                    if (part != null) merged.AddRange(part);
-                }
-                catch (Exception ex)
-                {
-                    // 单个日历失败不拖垮整体：面板仍显示其它日历 + md
-                    Log.Warn("多日历：读取 " + id + " 失败：" + ex.Message);
-                }
+                    using (var cts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                    {
+                        cts.CancelAfter(PerCalendarTimeoutMs);
+                        var sw = System.Diagnostics.Stopwatch.StartNew();
+                        try
+                        {
+                            IReadOnlyList<CalendarEventDto> part = await _inner
+                                .GetEventsAsync(cal, from, to, cts.Token).ConfigureAwait(false);
+                            Log.Info("多日历：读取 " + cal + " 完成 条数=" + (part == null ? 0 : part.Count)
+                                     + " 耗时=" + sw.ElapsedMilliseconds + "ms");
+                            return part;
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            Log.Warn("多日历：读取 " + cal + " 超时（>" + PerCalendarTimeoutMs + "ms），跳过");
+                            return null;
+                        }
+                        catch (Exception ex)
+                        {
+                            Log.Warn("多日历：读取 " + cal + " 失败（" + sw.ElapsedMilliseconds + "ms）：" + ex.Message);
+                            return null;
+                        }
+                    }
+                }));
+            }
+
+            IReadOnlyList<CalendarEventDto>[] parts = await Task.WhenAll(tasks).ConfigureAwait(false);
+
+            var merged = new List<CalendarEventDto>();
+            for (int i = 0; i < parts.Length; i++)
+            {
+                if (parts[i] != null) merged.AddRange(parts[i]);
             }
             return merged.OrderBy(e => e.Start).ToList();
         }

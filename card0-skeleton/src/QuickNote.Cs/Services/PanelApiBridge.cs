@@ -963,7 +963,7 @@ namespace QuickNote.Cs.Services
         {
             if (core == null)
             {
-                Log.Warn("面板后端：CoreWebView2 为 null，跳过挂载");
+                Log.Info("面板后端：原生日历视图没有 WebView2，跳过 bridge 挂载（正常，非错误）");
                 return;
             }
             if (_attached && ReferenceEquals(_core, core)) return;

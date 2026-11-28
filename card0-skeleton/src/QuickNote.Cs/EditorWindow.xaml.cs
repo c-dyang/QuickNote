@@ -1462,13 +1462,17 @@ namespace QuickNote.Cs
             string name = doc == null ? "草稿" : doc.BaseHeader;
             string markdown = doc == null || doc.Editor == null ? string.Empty : doc.Editor.Text;
             string noteDir = ResolveNoteDir(doc);
+            // 2026-11-28（③-2）：把文档绝对路径也传给预览 —— 走查看器渲染时直接喂真实文件，
+            // 图片相对路径能正常解析、也不需要临时副本。
+            string docPath = ResolveDocPath(doc);
 
-            Log.Info("EditorWindow：预览 " + name + "（基准目录=" + (noteDir ?? "<无>") + "）");
+            Log.Info("EditorWindow：预览 " + name + "（基准目录=" + (noteDir ?? "<无>")
+                     + " 文件=" + (docPath ?? "<无>") + "）");
 
             try
             {
                 _previewPane.Title = "预览 - " + name;
-                bool ok = await _previewPane.RenderAsync(markdown, noteDir).ConfigureAwait(true);
+                bool ok = await _previewPane.RenderAsync(markdown, noteDir, docPath).ConfigureAwait(true);
                 SetStatus(ok ? "预览：" + name : "预览失败：" + name);
                 return ok;
             }
@@ -1549,6 +1553,18 @@ namespace QuickNote.Cs
         }
 
         /// <summary>当前笔记所在目录（仅本地后端可解析；草稿 / 远端返 null）。</summary>
+        /// <summary>当前文档的本地绝对路径（草稿/远端返回 null —— 查看器只能吃本地文件）。</summary>
+        private static string ResolveDocPath(TabDocument doc)
+        {
+            if (doc == null || doc.IsScratch || doc.Store == null || !doc.IsLocal) return null;
+            if (string.IsNullOrEmpty(doc.Path)) return null;
+            try
+            {
+                return Path.GetFullPath(Path.Combine(doc.Store.Root, doc.Path.Replace('/', '\\')));
+            }
+            catch { return null; }
+        }
+
         private static string ResolveNoteDir(TabDocument doc)
         {
             if (doc == null || doc.IsScratch || doc.Store == null || !doc.IsLocal) return null;
@@ -1646,6 +1662,67 @@ namespace QuickNote.Cs
         /// 2026-11-28（方案 1）：按 **store + 相对路径** 打开文件，local / webdav 同一套。
         /// 面板跳 md 用它 —— 传绝对路径给 OpenPath 只适用于本地，远端 md 会被当成本机路径找不到。
         /// </summary>
+        /// <summary>
+        /// 2026-11-28（④）：只拿到「文件名」时的兜底打开 —— 在本地根范围内用 Everything 搜。
+        /// 面板条目没有可解析路径（例如事件 DESCRIPTION 只留了 id 或文件名）时走这条。
+        /// 搜索范围 = LocalStore.Root（不跨出笔记根），命中多条时优先完全同名。
+        /// </summary>
+        public void OpenByFileNameAsync(string fileName)
+        {
+            if (string.IsNullOrWhiteSpace(fileName))
+            {
+                Log.Warn("OpenByFileName：文件名为空");
+                return;
+            }
+
+            string root = _config == null || _config.LocalStore == null ? null : _config.LocalStore.Root;
+            Run(OpenByFileNameCoreAsync(fileName, root));
+        }
+
+        private async Task OpenByFileNameCoreAsync(string fileName, string root)
+        {
+            try
+            {
+                string name = Path.GetFileName(fileName);
+                // Everything 语法：限定路径范围 + 文件名匹配
+                string query = string.IsNullOrEmpty(root)
+                    ? name
+                    : "\"" + root.TrimEnd('\\') + "\\\" " + name;
+
+                Log.Info("OpenByFileName：搜 query=" + query);
+                EverythingSearchResult hit = await EverythingSdk.SearchAsync(query, 20).ConfigureAwait(true);
+                if (!hit.Available)
+                {
+                    Log.Warn("OpenByFileName：Everything 不可用 —— " + hit.Error);
+                    SetStatus("找不到文件（Everything 不可用）：" + name);
+                    return;
+                }
+                if (hit.Hits.Count == 0)
+                {
+                    Log.Warn("OpenByFileName：0 命中 name=" + name + " root=" + (root ?? "<null>"));
+                    SetStatus("找不到文件：" + name);
+                    return;
+                }
+
+                string pick = hit.Hits[0].FullPath;
+                for (int i = 0; i < hit.Hits.Count; i++)
+                {
+                    if (string.Equals(hit.Hits[i].FileName, name, StringComparison.OrdinalIgnoreCase))
+                    {
+                        pick = hit.Hits[i].FullPath;
+                        break;
+                    }
+                }
+
+                Log.Info("OpenByFileName：命中 " + hit.Hits.Count + " 条，打开 " + pick);
+                OpenPath(pick);
+            }
+            catch (Exception ex)
+            {
+                Log.Error("OpenByFileName 异常：" + ex);
+            }
+        }
+
         public void OpenStorePath(IFileStore store, string relPath)
         {
             if (store == null || string.IsNullOrWhiteSpace(relPath))

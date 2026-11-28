@@ -39,6 +39,9 @@ namespace QuickNote.Cs.Views
         /// </summary>
         internal Action<string, string> OpenMdRequested { get; set; }
 
+        /// <summary>2026-11-28（④）：只拿到文件名时的兜底回调（宿主用 Everything 在本地根下搜）。</summary>
+        internal Action<string> OpenByNameRequested { get; set; }
+
         /// <summary>条目所属源（用于填 Path/uid 调试）。</summary>
         internal string SourceKind { get; set; }
 
@@ -55,11 +58,21 @@ namespace QuickNote.Cs.Views
             RenderDay();
         }
 
-        /// <summary>装配数据源；宿主在每次显示面板时调用（配置可能已变）。</summary>
-        internal async Task AttachAsync(IPanelEventSource source, string sourceKind)
+        /// <summary>
+        /// 装配数据源（**不触发加载**）。宿主每次显示面板前调用。
+        /// 2026-11-28（①）：拆出 AttachSource，加载改由 ReloadAsync 单独负责，
+        /// 避免 AttachAsync 与 NavigateAsync 各拉一遍数据。
+        /// </summary>
+        internal void AttachSource(IPanelEventSource source, string sourceKind)
         {
             _source = source;
             SourceKind = sourceKind;
+        }
+
+        /// <summary>装配并立即加载（兼容入口，selftest/一次性场景用）。</summary>
+        internal async Task AttachAsync(IPanelEventSource source, string sourceKind)
+        {
+            AttachSource(source, sourceKind);
             await ReloadAsync().ConfigureAwait(true);
         }
 
@@ -280,6 +293,14 @@ namespace QuickNote.Cs.Views
                 return;
             }
 
+            // 2026-11-28（②）：**先出画面，再刷新** —— 有上次数据就先渲染（缓存优先），
+            // 不等网络。抄日历壳的做法：UI 永远不等同步，数据回来再重画。
+            if (_data != null)
+            {
+                RenderMonth();
+                RenderDay();
+            }
+
             try
             {
                 DateTime from = _month.AddDays(-7);
@@ -348,7 +369,17 @@ namespace QuickNote.Cs.Views
             string rel = string.IsNullOrWhiteSpace(item.RelPath) ? item.Path : item.RelPath;
             if (string.IsNullOrWhiteSpace(rel))
             {
-                Log.Info("日历面板：条目没有 md 路径，忽略 uid=" + (item.Uid ?? "?") + " summary=" + (item.Summary ?? "?"));
+                // 2026-11-28（④）：没有路径就按「文件名」兜底 —— 事件 summary 常见形态是 "id: <hash>"，
+                // 对应 md 文件名就是 <hash>.md；交给宿主用 Everything 在本地根下搜。
+                string guess = GuessFileName(item);
+                if (!string.IsNullOrWhiteSpace(guess) && OpenByNameRequested != null)
+                {
+                    Log.Info("日历面板：无路径，按文件名兜底搜 " + guess + "（uid=" + (item.Uid ?? "-") + "）");
+                    OpenByNameRequested(guess);
+                    return;
+                }
+                Log.Info("日历面板：条目没有 md 路径且无法推文件名，忽略 uid=" + (item.Uid ?? "?")
+                         + " summary=" + (item.Summary ?? "?"));
                 return;
             }
 
@@ -362,6 +393,40 @@ namespace QuickNote.Cs.Views
             string backend = string.IsNullOrWhiteSpace(item.Backend) ? "local" : item.Backend;
             Log.Info("日历面板：打开 md backend=" + backend + " rel=" + rel + "（uid=" + (item.Uid ?? "-") + "）");
             open(backend, rel);
+        }
+
+        /// <summary>
+        /// 从条目推一个「可能的 md 文件名」：
+        ///   ① summary 形如 `id: 8f43…` → `8f43….md`
+        ///   ② RelPath/Path 有值 → 取其文件名
+        ///   ③ 兜底用 `日期-summary.md`
+        /// </summary>
+        private static string GuessFileName(PanelEventItem item)
+        {
+            if (item == null) return null;
+
+            string p = string.IsNullOrWhiteSpace(item.RelPath) ? item.Path : item.RelPath;
+            if (!string.IsNullOrWhiteSpace(p))
+            {
+                string n = System.IO.Path.GetFileName(p.Replace('/', '\\'));
+                if (!string.IsNullOrWhiteSpace(n)) return n;
+            }
+
+            string s = item.Summary ?? string.Empty;
+            int colon = s.IndexOf(':');
+            if (colon > 0 && colon < s.Length - 1)
+            {
+                string tail = s.Substring(colon + 1).Trim();
+                if (tail.Length >= 8) return tail + (tail.EndsWith(".md", StringComparison.OrdinalIgnoreCase) ? "" : ".md");
+            }
+
+            if (!string.IsNullOrWhiteSpace(item.Date) && !string.IsNullOrWhiteSpace(s))
+            {
+                string slug = s.Trim().Replace('/', '_').Replace('\\', '_');
+                if (slug.Length > 40) slug = slug.Substring(0, 40);
+                return item.Date + "-" + slug + ".md";
+            }
+            return null;
         }
 
         private async void OnQuickAddClick(object sender, RoutedEventArgs e)

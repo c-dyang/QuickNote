@@ -129,12 +129,15 @@ namespace QuickNote.Cs
         }
 
         /// <summary>装配数据源（由 WebHostService 在每次显示面板前调用）。</summary>
-        internal void AttachSource(QuickNote.Cs.Services.IPanelEventSource source, string kind, Action<string, string> openMd)
+        internal void AttachSource(QuickNote.Cs.Services.IPanelEventSource source, string kind, Action<string, string> openMd, Action<string> openByName = null)
         {
             if (PanelView == null) return;
             PanelView.OpenMdRequested = openMd;
-            var task = PanelView.AttachAsync(source, kind);
-            task.ContinueWith(t => Log.Warn("面板：装配数据源失败 " + t.Exception), TaskContinuationOptions.OnlyOnFaulted);
+            PanelView.OpenByNameRequested = openByName;
+            // 2026-11-28（①）：这里**只装配**，不触发加载 —— 加载统一由 NavigateAsync 做。
+            // 之前 AttachAsync 内部 reload 一次、ShowPanel→NavigateAsync 又 reload 一次，
+            // 实测每次开面板都把 4 个日历拉两遍（首屏 34s 里有一半是重复的）。
+            PanelView.AttachSource(source, kind);
         }
 
         /// <summary>2026-11-28：面板已改 WPF 原生绘制，不再初始化 WebView2。</summary>
@@ -332,63 +335,10 @@ namespace QuickNote.Cs
         /// </summary>
         public async Task<bool> FitToContentAsync()
         {
-            if (!_followCursor) return true;           // Markdown 形态固定 760×760
-            if (!_coreReady) return false;
-
-            try
-            {
-                // ⚠ 不能用 document.body.scrollHeight：它至少等于视口高度（当前窗口 620），
-                //   永远量不出「内容比窗口矮」。要的是卡片本体的 getBoundingClientRect。
-                const string measure =
-                    "(function(){var p=document.getElementById('panel');" +
-                    "if(p){var r=p.getBoundingClientRect();return [r.width,r.height];}" +
-                    "var b=document.body;return [b.scrollWidth,b.scrollHeight];})()";
-
-                string raw = await ExecuteScriptAsync(measure).ConfigureAwait(true);
-                double w, h;
-                if (!TryParsePair(raw, out w, out h))
-                {
-                    Log.Warn("面板：量内容尺寸失败 raw=" + (raw ?? "<null>"));
-                    return false;
-                }
-
-                if (h <= 0) return false;
-                // 2026-11-28：原生面板没有"按 CSS 量高"这一步（ContentHeight/Width 已改为读视图实际尺寸），
-                // 这里只保留日志，不再赋值。/*_autoSizeMarker*/
-                Log.Info("面板：量到内容 " + w.ToString("0.#") + "x" + h.ToString("0.#") + "（原生面板按窗口定尺寸）");
-
-                double scale = DpiScale;
-                if (scale <= 0.1) scale = 1.0;
-
-                int px = 0, py = 0;
-                bool hasCursor = NativeCursor.TryGetPosition(out px, out py);
-                Rect work = hasCursor ? NativeCursor.WorkAreaDip(px, py, scale) : PrimaryWorkAreaDip(scale);
-
-                double maxH = Math.Max(240, work.Height * MaxHeightRatio);
-                double targetH = Math.Min(Math.Max(h, 200), maxH);
-                double targetW = PanelWidth;
-                if (w > PanelWidth) targetW = Math.Min(560, w + 20);
-
-                bool changed = Math.Abs(targetH - Height) > 0.5 || Math.Abs(targetW - Width) > 0.5;
-                if (changed)
-                {
-                    Width = targetW;
-                    // 内容高度 + 顶部 TitleBar 高度（窗口比内容多出这一条就是拖拽条）
-                    Height = targetH + CaptionBarHeight;
-                    UpdateLayout();
-                    PlaceWindow();
-                }
-
-                Log.Info("面板：按内容定尺寸 content=" + Fmt(w) + "x" + Fmt(h)
-                         + " window=" + Fmt(Width) + "x" + Fmt(Height)
-                         + " host_h=" + Fmt(ContentHostHeight));
-                return true;
-            }
-            catch (Exception ex)
-            {
-                Log.Warn("面板：按内容定高失败（保持固定尺寸）：" + ex.Message);
-                return false;
-            }
+            // 2026-11-28（③-1）：面板已改 WPF 原生绘制，没有 CSS 内容高度可量 → 直接返回。
+            // 之前这里仍走 ExecuteScriptAsync（原生面板恒 null）再打一条 Warn，纯噪音。
+            await Task.CompletedTask;
+            return true;
         }
 
         /// <summary>解析 ExecuteScriptAsync 返回的 <c>[w,h]</c>（JSON 数组，数字可能是小数）。</summary>

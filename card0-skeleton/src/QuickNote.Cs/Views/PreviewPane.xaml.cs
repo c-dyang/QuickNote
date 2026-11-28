@@ -27,6 +27,12 @@ namespace QuickNote.Cs.Views
         private bool _disposed;
         private string _renderedMarkdown;
 
+        // 2026-11-28（③-2）：查看器（preview.exe，独立进程，内部自带 WebView2）渲染模式。
+        // 壳关掉时查看器一起收，WebView2 自然消失 —— 比在主程序里自己管 WebView2 简单。
+        private PreviewChildHost _childHost;
+        private System.Diagnostics.Process _shellProcess;
+        private string _shellDoc;
+
         /// <summary>面板标题（宿主用于状态栏/日志）。</summary>
         public string Title { get; set; }
 
@@ -34,14 +40,7 @@ namespace QuickNote.Cs.Views
         /// 历史开关：true 表示「用外部 preview.exe 当预览壳」。
         /// MdXaml 路线下已无必要，保留属性只为不动宿主代码；赋 true 时记一次日志说明已忽略。
         /// </summary>
-        public bool UseShellPreviewer
-        {
-            get { return false; }
-            set
-            {
-                if (value) Log.Info("预览：已改用 MdXaml（FlowDocument）渲染，previewer_embed 开关不再生效");
-            }
-        }
+        public bool UseShellPreviewer { get; set; }
 
         /// <summary>最近一次渲染用的 Markdown 原文（诊断用）。</summary>
         public string LastMarkdown
@@ -91,7 +90,17 @@ namespace QuickNote.Cs.Views
         /// </summary>
         public Task<bool> RenderAsync(string markdown, string noteDir)
         {
+            return RenderAsync(markdown, noteDir, null);
+        }
+
+        /// <summary>
+        /// 渲染一段 Markdown。docPath 非空且开了查看器模式时，直接把**真实文件**交给 preview.exe
+        /// （图片相对路径能解析、无临时副本）；否则走内嵌 MdXaml。
+        /// </summary>
+        public Task<bool> RenderAsync(string markdown, string noteDir, string docPath)
+        {
             if (_disposed) return Task.FromResult(false);
+            if (UseShellPreviewer && !string.IsNullOrWhiteSpace(docPath)) return RenderWithShellAsync(docPath);
 
             try
             {
@@ -112,11 +121,105 @@ namespace QuickNote.Cs.Views
             }
         }
 
+        /// <summary>
+        /// 用查看器渲染真实文件：preview.exe --wide --embed-hwnd &lt;子窗口&gt; &lt;md&gt;。
+        /// 失败就降级回 MdXaml（不阻断预览）。
+        /// </summary>
+        private Task<bool> RenderWithShellAsync(string docPath)
+        {
+            try
+            {
+                string exe = ResolveShellPreviewExe();
+                if (exe == null)
+                {
+                    Log.Warn("预览壳：找不到 preview.exe，降级回 MdXaml");
+                    UseShellPreviewer = false;
+                    return Task.FromResult(false);
+                }
+
+                if (string.Equals(_shellDoc, docPath, StringComparison.OrdinalIgnoreCase)
+                    && _shellProcess != null && !_shellProcess.HasExited)
+                {
+                    return Task.FromResult(true);      // 同一文件不重启查看器
+                }
+
+                EnsureChildHost();
+                KillShellProcess();
+
+                var psi = new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = exe,
+                    Arguments = "--wide --embed-hwnd " + _childHost.ChildHwnd.ToInt64()
+                                + " \"" + docPath + "\"",
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                };
+                _shellProcess = System.Diagnostics.Process.Start(psi);
+                _shellDoc = docPath;
+                Log.Info("预览壳：已启动 preview.exe pid=" + (_shellProcess == null ? -1 : _shellProcess.Id)
+                         + " doc=" + docPath);
+
+                var host = _childHost;
+                _ = Task.Run(async delegate
+                {
+                    for (int i = 0; i < 8; i++)
+                    {
+                        await Task.Delay(150).ConfigureAwait(false);
+                        try { host.FillChildren(); } catch { }
+                    }
+                });
+                return Task.FromResult(true);
+            }
+            catch (Exception ex)
+            {
+                Log.Error("预览壳：启动失败，降级回 MdXaml：" + ex);
+                UseShellPreviewer = false;
+                return Task.FromResult(false);
+            }
+        }
+
+        /// <summary>preview.exe 查找顺序：环境变量 → 程序目录 → tools 子目录。</summary>
+        private static string ResolveShellPreviewExe()
+        {
+            try
+            {
+                string env = Environment.GetEnvironmentVariable("QN_PREVIEWER");
+                if (!string.IsNullOrWhiteSpace(env) && System.IO.File.Exists(env)) return env;
+
+                string dir = System.IO.Path.GetDirectoryName(typeof(PreviewPane).Assembly.Location) ?? ".";
+                string a = System.IO.Path.Combine(dir, "preview.exe");
+                if (System.IO.File.Exists(a)) return a;
+                string b = System.IO.Path.Combine(dir, "tools", "preview.exe");
+                if (System.IO.File.Exists(b)) return b;
+            }
+            catch { }
+            return null;
+        }
+
+        private void EnsureChildHost()
+        {
+            if (_childHost != null) return;
+            _childHost = new PreviewChildHost();
+            Viewer.Visibility = System.Windows.Visibility.Collapsed;
+            if (Content is System.Windows.Controls.Grid grid) grid.Children.Add(_childHost);
+        }
+
+        private void KillShellProcess()
+        {
+            try
+            {
+                if (_shellProcess != null && !_shellProcess.HasExited) _shellProcess.Kill();
+            }
+            catch { }
+            _shellProcess = null;
+        }
+
         public void Dispose()
         {
             if (_disposed) return;
             _disposed = true;
 
+            try { KillShellProcess(); } catch { }
             try
             {
                 if (Viewer != null) Viewer.Markdown = string.Empty;

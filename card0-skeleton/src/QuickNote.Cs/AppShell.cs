@@ -827,6 +827,11 @@ namespace QuickNote.Cs
                             {
                                 _editor.OpenStorePath(_config.LocalStore, relPath);
                             }
+                        },
+                        delegate(string fileName)
+                        {
+                            if (_editor == null) { Log.Warn("日历面板：主窗未建，忽略按名打开 " + fileName); return; }
+                            _editor.OpenByFileNameAsync(fileName);
                         });
                 }
                 else
