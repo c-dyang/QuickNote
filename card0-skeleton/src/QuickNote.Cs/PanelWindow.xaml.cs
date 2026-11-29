@@ -1,27 +1,24 @@
 using System;
-using System.Globalization;
 using System.IO;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Interop;
-using Microsoft.Web.WebView2.Core;
 
 namespace QuickNote.Cs
 {
     /// <summary>
-    /// 日历面板弹窗（原 MainWindow 正名而来）：一张内嵌 WebView2，两种形态（日历面板 / Markdown 760×760）。
+    /// 日历面板弹窗（原 MainWindow 正名而来）。2026-11-28 起内容是 **WPF 原生绘制**（<see cref="Views.CalendarPanelView"/>），
+    /// 不再有 WebView2 —— 窗口只负责「定位 / 显隐 / 装配数据源」这三件事。
     ///
     /// ★ 本窗口不是编辑器主窗口。编辑器主窗口是 <see cref="EditorWindow"/>（菜单/文件树/标签页/状态栏）。
     ///   块0 把面板做成了 MainWindow，导致「主窗口」名不副实，故改名 PanelWindow。
-    ///
-    /// ★ WebView2 的初始化时机：WPF 控件必须先进可视树（拿到 HWND）才能 EnsureCoreWebView2Async，
-    ///   所以 InitAsync 挂在 Loaded 上，调用方负责先 Show（selftest 里是屏外预热）。
-    /// ★ UserDataFolder 显式指到 %LOCALAPPDATA%\QuickNote\webview2：
-    ///   默认值在 exe 旁边，常驻程序可能装在只读目录 ⇒ 直接起不来。
+    /// ★ 卡S：WebView2 时代的 Core / ExecuteScriptAsync / 定高解析全部删掉（面板已是原生控件，
+    ///   那几条路只有「恒 null + 打日志」的效果，排障时反而误导）。
+    /// ★ UserDataFolder 那段历史说明已无意义（不再建 WebView2 环境），一并删除。
     ///
     /// 卡K1 §3/§4：
     ///   · 日历面板改为**跟随鼠标**定位（光标所在屏的工作区、偏移 12、越界翻转、留 8px 钳边）；
-    ///   · 窗口高按 panel.html 的 scrollHeight 定（用户报下方 ~250px 白块，就是窗口比内容高）；
+    ///   · 窗口高按内容定（原生视图铺满窗口即可）；
     ///   · 两者都由纯函数 <see cref="ComputePlacement"/> 算，selftest 喂假光标即可断言，不动真鼠标。
     /// </summary>
     public partial class PanelWindow : Wpf.Ui.Controls.FluentWindow
@@ -66,6 +63,8 @@ namespace QuickNote.Cs
             Dispatcher.BeginInvoke(new Action(delegate
             {
                 if (!IsVisible || IsActive) return;
+                // 卡Y：编辑对话框 / 二次确认也是「面板失焦」，这时候收起面板会把用户的操作现场抹掉
+                if (PanelView != null && PanelView.IsDialogOpen) return;
                 Hide();
                 ReleasePanelView();
                 Log.Info("面板：失焦自动隐藏");
@@ -87,16 +86,7 @@ namespace QuickNote.Cs
         }
 
         /// <summary>
-        /// 卡P：CoreWebView2 本体（宿主用来挂 <c>WebResourceRequested</c> 面板后端）。
-        /// 未就绪返回 null —— 调用方（WebHostService）在 InitAsync 成功之后才取。
-        /// </summary>
-        public CoreWebView2 Core
-        {
-            get { return null; }   // 2026-11-28：面板已改 WPF 原生绘制，没有 CoreWebView2
-        }
-
-        /// <summary>
-        /// 面板内容高度（DIP）。2026-11-28：原生面板不再"按 CSS 量高"，直接用视图实际高度 ——
+        /// 卡S：面板内容高度（DIP）。原生面板不再"按 CSS 量高"，直接用视图实际高度 ——
         /// 断言「窗口高 ≈ 内容高」对原生面板的语义就是"视图铺满窗口"。
         /// </summary>
         public double ContentHeight
@@ -110,13 +100,13 @@ namespace QuickNote.Cs
             get { return PanelView == null ? 0 : PanelView.ActualWidth; }
         }
 
-        /// <summary>WebView2 控件实际占用的高度（DIP）—— 断言「窗口高 ≈ 内容高」用它。</summary>
+        /// <summary>内容控件实际占用的高度（DIP）—— 断言「窗口高 ≈ 内容高」用它。</summary>
         public double ContentHostHeight
         {
             get { return PanelView == null ? 0 : PanelView.ActualHeight; }
         }
 
-        /// <summary>初始化 CoreWebView2（幂等；多次调用返回同一个 Task）。</summary>
+        /// <summary>初始化（幂等；多次调用返回同一个 Task）。原生面板只等 Loaded，不建浏览器环境。</summary>
         public Task<bool> InitAsync()
         {
             if (_ready != null) return _ready.Task;
@@ -136,11 +126,13 @@ namespace QuickNote.Cs
         }
 
         /// <summary>装配数据源（由 WebHostService 在每次显示面板前调用）。</summary>
-        internal void AttachSource(QuickNote.Cs.Services.IPanelEventSource source, string kind, Action<string, string> openMd, Action<string> openByName = null)
+        internal void AttachSource(QuickNote.Cs.Services.IPanelEventSource source, string kind, Action<string, string> openMd,
+                                   Action<string> openByName = null, string defaultCalendarId = null)
         {
             if (PanelView == null) return;
             PanelView.OpenMdRequested = openMd;
             PanelView.OpenByNameRequested = openByName;
+            PanelView.DefaultCalendarId = defaultCalendarId;
             // 2026-11-28（①）：这里**只装配**，不触发加载 —— 加载统一由 NavigateAsync 做。
             // 之前 AttachAsync 内部 reload 一次、ShowPanel→NavigateAsync 又 reload 一次，
             // 实测每次开面板都把 4 个日历拉两遍（首屏 34s 里有一半是重复的）。
@@ -155,26 +147,41 @@ namespace QuickNote.Cs
             return Task.FromResult(true);
         }
 
-        /// <summary>把一段 HTML 灌进 WebView2，等 NavigationCompleted（<see cref="CoreWebView2NavigationCompletedEventArgs.IsSuccess"/>）。</summary>
-        /// <summary>2026-11-28：入参 html 已不再使用（原生日历面板），仅触发一次数据刷新。</summary>
-        public async Task<bool> NavigateAsync(string html)
+        /// <summary>卡Y：日历数据还在后台拉（面板已在屏幕上，只是列表还没回来）。</summary>
+        internal bool IsPanelLoading
+        {
+            get { return PanelView != null && PanelView.IsLoading; }
+        }
+
+        /// <summary>卡Y：selftest / 宿主自查用的视图入口（不额外造控件）。</summary>
+        internal Views.CalendarPanelView ViewForTest
+        {
+            get { return PanelView; }
+        }
+
+        /// <summary>刷新面板内容。</summary>
+        /// <summary>
+        /// 2026-11-28：入参 html 已不再使用（原生日历面板），仅触发一次数据刷新。
+        /// 卡Y（2026-11-29）：**这里不再 await 数据**。以前是
+        /// <c>await PanelView.ReloadAsync()</c> → CalDAV 4.8 s，整条链扣住 UI 线程时
+        /// 窗口不出、WM_HOTKEY 在队列里堆着；现在只把后台那一轮「点着」（单飞）就返回，
+        /// 画面由 <see cref="Views.CalendarPanelView"/> 自己先摆、数据回来再重画。
+        /// </summary>
+        public Task<bool> NavigateAsync(string html)
         {
             try
             {
-                if (PanelView != null) await PanelView.ReloadAsync().ConfigureAwait(true);
-                return true;
+                if (PanelView != null)
+                {
+                    var ignored = PanelView.BeginLoadAsync();
+                }
+                return Task.FromResult(true);
             }
             catch (Exception ex)
             {
                 Log.Error("面板：刷新失败 " + ex.Message);
-                return false;
+                return Task.FromResult(false);
             }
-        }
-
-        /// <summary>2026-11-28：面板无 WebView2，脚本注入不可用，恒返回 null。</summary>
-        public Task<string> ExecuteScriptAsync(string js)
-        {
-            return Task.FromResult<string>(null);
         }
 
         public double DpiScale
@@ -214,11 +221,36 @@ namespace QuickNote.Cs
 
             PlaceWindow();
 
-            if (!IsVisible) Show();
+            if (!IsVisible)
+            {
+                // 卡Z（2026-11-29，闪退修复）：窗口一旦 Close 过，WPF 的 Window.Show() 会抛
+                // InvalidOperationException（VerifyCanShow）。这条异常在 Dispatcher 线程上没人接，
+                // 直接杀进程 —— 用户侧表现就是"按热键闪退"（事件日志 CLR20r3 / 0xe0434352）。
+                // 这里只做防护：不再 Show 死窗口，交由宿主重建；异常绝不外抛。
+                try
+                {
+                    Show();
+                }
+                catch (InvalidOperationException ex) when (HasBeenClosed)
+                {
+                    Log.Warn("面板：窗口已关闭，忽略本次 Show（等宿主重建）：" + ex.Message);
+                    return;
+                }
+            }
+
             if (activate)
             {
                 try { Activate(); } catch { }
             }
+        }
+
+        /// <summary>卡Z：这个窗口是否已经被 Close 过（关闭后 WPF 不允许再 Show）。</summary>
+        public bool HasBeenClosed { get; private set; }
+
+        protected override void OnClosed(EventArgs e)
+        {
+            HasBeenClosed = true;
+            base.OnClosed(e);
         }
 
         /// <summary>
@@ -343,32 +375,9 @@ namespace QuickNote.Cs
         public async Task<bool> FitToContentAsync()
         {
             // 2026-11-28（③-1）：面板已改 WPF 原生绘制，没有 CSS 内容高度可量 → 直接返回。
-            // 之前这里仍走 ExecuteScriptAsync（原生面板恒 null）再打一条 Warn，纯噪音。
+            // 卡S：原来量高度用的 JS 结果解析（TryParsePair / Fmt）已一并删除 —— 那段是 WebView2 时代的路。
             await Task.CompletedTask;
             return true;
-        }
-
-        /// <summary>解析 ExecuteScriptAsync 返回的 <c>[w,h]</c>（JSON 数组，数字可能是小数）。</summary>
-        private static bool TryParsePair(string raw, out double first, out double second)
-        {
-            first = 0;
-            second = 0;
-            if (string.IsNullOrEmpty(raw)) return false;
-
-            int lb = raw.IndexOf('[');
-            int comma = raw.IndexOf(',', lb + 1);
-            int rb = raw.IndexOf(']', comma + 1);
-            if (lb < 0 || comma < 0 || rb < 0) return false;
-
-            string a = raw.Substring(lb + 1, comma - lb - 1).Trim();
-            string b = raw.Substring(comma + 1, rb - comma - 1).Trim();
-            return double.TryParse(a, NumberStyles.Float, CultureInfo.InvariantCulture, out first)
-                   && double.TryParse(b, NumberStyles.Float, CultureInfo.InvariantCulture, out second);
-        }
-
-        private static string Fmt(double value)
-        {
-            return value.ToString("0.#", CultureInfo.InvariantCulture);
         }
     }
 

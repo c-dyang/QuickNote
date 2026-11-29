@@ -22,7 +22,7 @@ namespace QuickNote.Cs.Services
     /// 条目上的 binding 直接写 <see cref="PanelEventItem.Binding"/>（显式字段，非旁表）；
     /// 该字段默认 null，所以只有日历层参与时 JSON 才多出 <c>"binding"</c>。
     /// </summary>
-    internal sealed class PanelCalendarSource : IPanelEventSource
+    internal sealed class PanelCalendarSource : IPanelEventSource, IPanelTimedEventSource
     {
         private readonly ICalendarService _cal;
         private readonly string _calendarId;
@@ -59,6 +59,37 @@ namespace QuickNote.Cs.Services
         {
             get { return _cal != null && (_enabled == null || _enabled()); }
         }
+
+        /// <summary>
+        /// 卡X：界面「刷新日历」入口 —— 清掉目录缓存重新发现。返回 false 表示当前日历层不支持刷新
+        /// （本地 md 源 / 测试假实现没有目录缓存这回事）。
+        /// </summary>
+        internal async Task<bool> RefreshCalendarsAsync()
+        {
+            var refresher = _cal as CalDavService.ICalendarCatalogRefresher;
+            if (refresher == null) return false;
+            await refresher.RefreshCalendarsAsync().ConfigureAwait(false);
+            return true;
+        }
+
+        /// <summary>
+        /// 卡P-bindings：日期 → docs 的绑定表。非 null 时 <see cref="ListAsync"/> 会把 [from,to] 的 docs
+        /// 一并填进 <see cref="PanelQueryResult.Docs"/>（与 events 并列，互不覆盖）。
+        /// 后端（<see cref="PanelApiBridge"/>）统一注入；为 null 时由后端自己补，行为不变。
+        /// </summary>
+        internal DayBindingStore Bindings { get; set; }
+
+        /// <summary>
+        /// 卡Q：写进日历 DESCRIPTION 的绝对链接前缀（含 dav 根）。由后端按
+        /// <c>calendar_link_base</c> 解析后注入；为 null ⇒ 不写链接（宁可空着，不写相对路径）。
+        /// </summary>
+        internal string LinkBase { get; set; }
+
+        /// <summary>
+        /// 卡Q：md 命名口径（journal_naming=day 时文件名是 <c>&lt;date&gt;.md</c>）。只影响「事件 DESCRIPTION 指向哪个 md」，
+        /// 默认 false = event 口径（与卡P2 默认一致）。
+        /// </summary>
+        internal bool DayMode { get; set; }
 
         // ============================================================
         // 列表：日历为主，md 补 orphan
@@ -112,6 +143,9 @@ namespace QuickNote.Cs.Services
                 string uid = ev.Uid ?? string.Empty;
                 if (uid.Length > 0) calUids.Add(uid);
 
+                int startMin, endMin;
+                EventTime.Read(ev, out startMin, out endMin);
+
                 PanelEventItem item = new PanelEventItem
                 {
                     Uid = uid,
@@ -119,7 +153,9 @@ namespace QuickNote.Cs.Services
                     Summary = ev.Summary,
                     Date = DateTextOf(ev),
                     AllDay = ev.IsAllDay,
-                    Start = ev.IsAllDay ? null : ev.Start.ToString("HH:mm", CultureInfo.InvariantCulture)
+                    Start = ev.IsAllDay ? null : EventTime.TextOf(startMin),
+                    StartMin = startMin,
+                    EndMin = endMin
                 };
 
                 bool mdExists = uid.Length > 0 && mdUids.Contains(uid);
@@ -128,13 +164,37 @@ namespace QuickNote.Cs.Services
                 // （TryCreateCalendarEventAsync 写的是 "QuickNote md: <path>"），以前只拿它判
                 // mdExists、**没有落到 item.Path**，于是面板点日历条目永远「条目没有 md 路径」。
                 // 这里把解析出的路径直接塞进 item，点击即可打开。
+                //
+                // 卡Q：DESCRIPTION 现在写的是**完整绝对 URL**。先用 calendar_link_base 做前缀剥离，
+                // 剥不掉再走老的「正文里找 .md 路径」；两者都失败但确实是一条 http(s) 链接 ⇒
+                // 按 kind:"url" 交给系统浏览器（**不许猜路径**）。
                 string descriptionPath;
-                if (PimBinding.TryGetMdPath(ev.Description, _dir, out descriptionPath))
+                if (PimBinding.TryStripLinkBase(ev.Description, LinkBase, out descriptionPath))
+                {
+                    item.Path = descriptionPath;
+                    item.RelPath = descriptionPath;
+                    item.Backend = "webdav";
+                    if (!mdExists)
+                    {
+                        mdExists = await MdFileExistsAsync(descriptionPath).ConfigureAwait(true);
+                    }
+                }
+                else if (PimBinding.TryGetMdPath(ev.Description, _dir, out descriptionPath))
                 {
                     item.Path = descriptionPath;
                     if (!mdExists)
                     {
                         mdExists = await MdFileExistsAsync(descriptionPath).ConfigureAwait(true);
+                    }
+                }
+                else
+                {
+                    string absoluteUrl;
+                    if (PimBinding.TryGetHttpUrl(ev.Description, out absoluteUrl))
+                    {
+                        item.Path = absoluteUrl;
+                        item.Backend = "url";
+                        mdExists = false;
                     }
                 }
 
@@ -221,6 +281,12 @@ namespace QuickNote.Cs.Services
                 result.Dots[d] = n + 1;
             }
 
+            // 卡P-bindings：docs 与 events 并列（同一天可以 0 个事件 + 多个 md）。空表也要给（非 null）。
+            if (Bindings != null)
+            {
+                result.Docs = Bindings.ReadRange(from, to);
+            }
+
             return result;
         }
 
@@ -229,31 +295,57 @@ namespace QuickNote.Cs.Services
         /// 日历写失败只 Warn，不抛、不回滚 md —— 面板「记一条」在任何后端下都必须成功。
         /// 这不是双向同步：回写只有 <see cref="UpdateFromCalendar"/> 那一条窄路径。
         /// </summary>
-        public async Task<string> CreateAsync(string date, string summary, string calendarId)
+        public Task<string> CreateAsync(string date, string summary, string calendarId)
+        {
+            // 卡Q：不带时间的调用 = 全天（-1/-1），行为与卡T 完全一致
+            return CreateAsync(date, summary, calendarId, EventTime.AllDayMinute, EventTime.AllDayMinute);
+        }
+
+        /// <summary>
+        /// 卡Q：带时间段的新建。时间按「当天分钟」解释（<c>-1</c> = 全天），
+        /// 写进日历的 DESCRIPTION 是 md 的**完整绝对 URL**（单点构造，与 bindings.json 的 dav.url 逐字相等），
+        /// 同一条 dav 绑定顺手写进 <c>bindings.json</c>（本方法**不**建 md，md 由 md 源建）。
+        /// </summary>
+        public async Task<string> CreateAsync(string date, string summary, string calendarId,
+                                              int startMin, int endMin)
         {
             string uid = await _md.CreateAsync(date, summary, calendarId).ConfigureAwait(true);
 
             if (!CalendarActive || string.IsNullOrEmpty(uid)) return uid;
 
+            DateTimeOffset start, end;
+            bool allDay;
+            EventTime.Apply(date, startMin, endMin, out start, out end, out allDay);
+
+            string relPath = JournalRelPath(date, summary);
+            string url = relPath == null ? null : DayBindingStore.MakeEventUrl(LinkBase, relPath);
+
             try
             {
-                DateTime day;
-                if (!DateTime.TryParseExact(date ?? string.Empty, "yyyy-MM-dd", CultureInfo.InvariantCulture,
-                                            DateTimeStyles.None, out day))
-                {
-                    day = DateTime.Today;
-                }
-
-                DateTimeOffset start = new DateTimeOffset(day, TimeZoneInfo.Local.GetUtcOffset(day));
                 var dto = new CalendarEventDto
                 {
                     Uid = uid,
                     Summary = summary ?? string.Empty,
                     Start = start,
-                    End = start.AddDays(1),
-                    IsAllDay = true
+                    End = end,
+                    IsAllDay = allDay,
+                    Description = url
                 };
                 await _cal.CreateEventAsync(_calendarId, dto).ConfigureAwait(true);
+
+                if (Bindings != null && url != null && relPath != null)
+                {
+                    const string kind = DayDoc.KindDav;
+                    int count = Bindings.Bind(date.Trim(), new DayDoc
+                    {
+                        Kind = kind,
+                        Path = relPath,
+                        Url = url,
+                        Label = DayDoc.DefaultLabel(kind, relPath, url)
+                    });
+                    Log.Info("面板日历层：dav 已绑定 date=" + date + " path=" + relPath
+                             + " url=" + url + " count=" + count);
+                }
             }
             catch (Exception ex)
             {
@@ -264,6 +356,90 @@ namespace QuickNote.Cs.Services
             }
 
             return uid;
+        }
+
+        /// <summary>
+        /// md 的 journal 相对路径（与 <see cref="MdJournalSource"/> 的命名规则同源）：
+        /// event ⇒ <c>&lt;date&gt;-&lt;slug&gt;.md</c>；day ⇒ <c>&lt;date&gt;.md</c>。
+        /// 拿不到日期 ⇒ null（调用方据此不写链接、不绑定）。
+        /// </summary>
+        internal string JournalRelPath(string date, string summary)
+        {
+            DateTime day;
+            if (!DateTime.TryParseExact((date ?? string.Empty).Trim(), "yyyy-MM-dd",
+                                        CultureInfo.InvariantCulture, DateTimeStyles.None, out day))
+            {
+                return null;
+            }
+
+            string dateText = day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            string fileName;
+            if (DayMode)
+            {
+                fileName = dateText + ".md";
+            }
+            else
+            {
+                string title = (summary ?? string.Empty).Trim();
+                if (title.Length == 0) title = MdJournalSource.EmptySlug;
+                fileName = dateText + "-" + MdJournalSource.Slugify(title) + ".md";
+            }
+
+            return _dir.Length == 0 ? fileName : _dir + "/" + fileName;
+        }
+
+        // ============================================================
+        // 卡Y：面板的「编辑 / 删除」—— 单纯转发给日历层
+        // ============================================================
+
+        /// <summary>
+        /// 卡Y：编辑一条事件（标题 / 全天 / 时间段 / 日期）→ <see cref="ICalendarService.UpdateEventAsync"/>。
+        ///
+        /// 与 <see cref="UpdateFromCalendar"/> 的区别：那条是「日历 → md 的窄回写」，
+        /// 这条是「面板用户改日历」，**不碰 md**（避免同一次操作改两处、又没人负责一致性）。
+        /// 失败直接抛：面板把它转成状态栏一行 + Log.Error，不许吞。
+        /// </summary>
+        internal async Task UpdateAsync(string uid, string date, string summary,
+                                        bool allDay, int startMin, int endMin)
+        {
+            if (string.IsNullOrEmpty(uid)) throw new ArgumentException("事件没有 uid，不能更新", "uid");
+            if (_cal == null || (_enabled != null && !_enabled()))
+            {
+                throw new InvalidOperationException("日历层未启用，改不了这条事件");
+            }
+
+            DateTimeOffset start, end;
+            bool isAllDay;
+            EventTime.Apply(date,
+                            allDay ? EventTime.AllDayMinute : startMin,
+                            allDay ? EventTime.AllDayMinute : endMin,
+                            out start, out end, out isAllDay);
+
+            var dto = new CalendarEventDto
+            {
+                Uid = uid,
+                Summary = summary ?? string.Empty,
+                Start = start,
+                End = end,
+                IsAllDay = allDay || isAllDay
+            };
+
+            await _cal.UpdateEventAsync(_calendarId, dto).ConfigureAwait(true);
+            Log.Info("面板日历层：已更新事件 uid=" + uid + " cal=" + CalendarIdOrDefault()
+                     + " allDay=" + dto.IsAllDay + " startMin=" + startMin + " endMin=" + endMin);
+        }
+
+        /// <summary>卡Y：删除一条事件（uid 由条目带过来）→ <see cref="ICalendarService.DeleteEventAsync"/>。</summary>
+        internal async Task DeleteAsync(string uid)
+        {
+            if (string.IsNullOrEmpty(uid)) throw new ArgumentException("事件没有 uid，不能删除", "uid");
+            if (_cal == null || (_enabled != null && !_enabled()))
+            {
+                throw new InvalidOperationException("日历层未启用，删不了这条事件");
+            }
+
+            await _cal.DeleteEventAsync(_calendarId, uid).ConfigureAwait(true);
+            Log.Info("面板日历层：已删除事件 uid=" + uid + " cal=" + CalendarIdOrDefault());
         }
 
         // ============================================================

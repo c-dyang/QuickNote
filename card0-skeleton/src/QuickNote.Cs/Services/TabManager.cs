@@ -9,6 +9,7 @@ using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -17,6 +18,68 @@ using QuickNote.Cs.Views;
 
 namespace QuickNote.Cs.Services
 {
+    /// <summary>
+    /// 卡S §2.3：标签类型（决定标签底色）。
+    ///
+    /// 全部由 <see cref="TabDocument"/> 的既有字段推导，**不新增第二份状态**：
+    ///   · <see cref="PinnedDraft"/> = 常驻草稿（IsDraft，启动后唯一、不可关、自动落盘）
+    ///   · <see cref="TempDraft"/>   = 临时草稿（IsScratch 但不是 IsDraft，Ctrl+N 新建）
+    ///   · <see cref="Local"/>       = 本地文件（Store.Root 是本地绝对路径）
+    ///   · <see cref="Remote"/>      = 远端文件（WebDAV 等非本地根）
+    /// </summary>
+    public enum TabKind
+    {
+        PinnedDraft = 0,
+        TempDraft = 1,
+        Local = 2,
+        Remote = 3
+    }
+
+    /// <summary>
+    /// 卡S §2.3：四种标签类型的底色（浅色 / 深色两套）。
+    ///
+    /// 色值只在这里定义一处 —— 模板注入、开关关闭时的回落都由本类算，
+    /// 免得 XAML、代码各写一份而漂移。顺序与 <see cref="TabKind"/> 的枚举值一一对应。
+    /// </summary>
+    public static class TabKindColors
+    {
+        /// <summary>浅色主题：四类统一明度、低饱和、色相拉开 —— 一眼能分，又不像彩条。</summary>
+        private static readonly string[] LightPalette = { "#F7F0E4", "#EFEFF3", "#E6EDF8", "#E7F1EA" };
+
+        /// <summary>深色主题：同色相压暗，避免在暗底上跳出来。</summary>
+        private static readonly string[] DarkPalette = { "#3B3428", "#2D2D35", "#233044", "#23352B" };
+
+        /// <summary>取一套（浅/深）的四个 hex 颜色，顺序 = <see cref="TabKind"/> 枚举值。</summary>
+        public static string[] For(bool dark)
+        {
+            string[] src = dark ? DarkPalette : LightPalette;
+            return new[] { src[0], src[1], src[2], src[3] };   // 拷贝出去，调用方改不坏面板
+        }
+
+        /// <summary>单个类型的颜色（配置关闭时返回 null ⇒ 不注入，走主题默认底色）。</summary>
+        public static string ForKind(TabKind kind, bool dark, bool enabled)
+        {
+            if (!enabled) return null;
+            string[] palette = For(dark);
+            int index = (int)kind;
+            return index >= 0 && index < palette.Length ? palette[index] : null;
+        }
+
+        internal static SolidColorBrush Brush(string hex)
+        {
+            if (string.IsNullOrEmpty(hex)) return null;
+            try
+            {
+                return new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("标签配色：色值解析失败 " + hex + "：" + ex.Message);
+                return null;
+            }
+        }
+    }
+
     /// <summary>
     /// 一个标签页的完整上下文。
     ///
@@ -73,6 +136,20 @@ namespace QuickNote.Cs.Services
         {
             get { return Store != null && System.IO.Path.IsPathRooted(Store.Root ?? string.Empty); }
         }
+
+        /// <summary>
+        /// 卡S §2.3：标签类型（推导得来，不另存字段 —— <see cref="IsDraft"/> 等仍是唯一事实源）。
+        /// 草稿优先于本地/远端：草稿的 Store 恒为 null。
+        /// </summary>
+        public TabKind Kind
+        {
+            get
+            {
+                if (IsDraft) return TabKind.PinnedDraft;
+                if (IsScratch) return TabKind.TempDraft;
+                return IsLocal ? TabKind.Local : TabKind.Remote;
+            }
+        }
     }
 
     /// <summary>
@@ -110,6 +187,8 @@ namespace QuickNote.Cs.Services
         private bool _draftCalculation = true;
         private int _tempSeq;
         private DispatcherTimer _scratchTimer;
+        private TabControl _host;
+        private bool _tabColorByKind = true;   // 卡S：默认开（用户要「按标签类型区分底色」）
 
         public TabManager()
         {
@@ -144,13 +223,110 @@ namespace QuickNote.Cs.Services
         public Action ContentChanged { get; set; }
 
         /// <summary>真正承载 Tab 的 TabControl（选中态来自它，不另存一份）。</summary>
-        public TabControl Host { get; set; }
+        public TabControl Host
+        {
+            get { return _host; }
+            set
+            {
+                _host = value;
+                // 卡S：宿主刚接上时把标签底色的现状补齐（此时通常还没有标签，CreateDocument 会逐个贴）
+                ApplyTabColors();
+            }
+        }
+
+        /// <summary>
+        /// 卡S §2.3：标签按类型配色开关（配置键 <c>tab_color_by_kind</c>，默认开）。
+        /// 关闭 ⇒ 每个标签的 HeaderTemplate 置空，回到主题默认底色（不改任何别的样式）。
+        /// </summary>
+        public bool TabColorByKind
+        {
+            get { return _tabColorByKind; }
+            set
+            {
+                if (_tabColorByKind == value) return;
+                _tabColorByKind = value;
+                ApplyTabColors();
+            }
+        }
+
+        /// <summary>
+        /// 卡S：把配色模板（重新）贴到全部已有标签上。开关关闭 ⇒ 模板置空 = 主题默认。
+        /// 只用 <see cref="TabItem.HeaderTemplate"/>，**不动** TabControl.ItemTemplate ——
+        /// 本工程的 ItemsSource 里放的是现成的 TabItem，ItemTemplate 会落到 Content（编辑器）上。
+        /// </summary>
+        public void ApplyTabColors()
+        {
+            DataTemplate template = BuildHeaderTemplate(_tabColorByKind, UiTheme.IsDark);
+            foreach (TabItem item in _items)
+            {
+                if (item == null) continue;
+                try { item.HeaderTemplate = template; }
+                catch (Exception ex) { Log.Warn("TabManager：贴标签配色模板失败：" + ex.Message); }
+            }
+        }
+
+        /// <summary>
+        /// 卡S：造标签头的配色模板。<paramref name="enabled"/>=false 时返回 null（不注入任何背景色）。
+        /// 背景走 <see cref="Border"/> + 4 个 <see cref="DataTrigger"/>（条件 = TabItem.Tag 上的 <see cref="TabDocument.Kind"/>）。
+        /// </summary>
+        internal static DataTemplate BuildHeaderTemplate(bool enabled, bool dark)
+        {
+            if (!enabled) return null;
+
+            string[] palette = TabKindColors.For(dark);
+
+            var border = new FrameworkElementFactory(typeof(Border), "KindBorder");
+            border.SetValue(Border.CornerRadiusProperty, new CornerRadius(4));
+            border.SetValue(Border.PaddingProperty, new Thickness(8, 2, 8, 2));
+            border.SetValue(Border.BackgroundProperty, TabKindColors.Brush(palette[(int)TabKind.Local]));
+
+            var text = new FrameworkElementFactory(typeof(TextBlock));
+            // 标签头模板的 DataContext 是 Header 字符串本身，回不到 TabItem ⇒ 必须按祖先取
+            text.SetBinding(TextBlock.TextProperty, new Binding("Header")
+            {
+                RelativeSource = new RelativeSource(RelativeSourceMode.FindAncestor, typeof(TabItem), 1)
+            });
+            border.AppendChild(text);
+
+            var template = new DataTemplate(typeof(TabItem)) { VisualTree = border };
+
+            foreach (TabKind kind in new[] { TabKind.PinnedDraft, TabKind.TempDraft, TabKind.Local, TabKind.Remote })
+            {
+                var trigger = new DataTrigger
+                {
+                    Binding = new Binding("Tag.Kind")
+                    {
+                        RelativeSource = new RelativeSource(RelativeSourceMode.FindAncestor, typeof(TabItem), 1)
+                    },
+                    Value = kind
+                };
+                trigger.Setters.Add(new Setter(Border.BackgroundProperty,
+                    TabKindColors.Brush(palette[(int)kind]), "KindBorder"));
+                template.Triggers.Add(trigger);
+            }
+
+            return template;
+        }
 
         /// <summary>
         /// true = 不弹任何 MessageBox（selftest / 批处理用）。
         /// 关闭询问会按「否 = 丢弃」处理，错误只进日志与状态栏，保证不会卡住进程。
         /// </summary>
         public bool SuppressPrompts { get; set; }
+
+        // ---------------------------------------------------------------- 卡U §2.1：可注入的交互出口
+        //
+        // 自检要「既不出真框，又能数调用次数、还能指定回答」，所以把两个 MessageBox 收口成委托。
+        // 生产路径下三个属性都是 null ⇒ 走原来的 MessageBox / SaveFileDialog，行为逐字不变。
+
+        /// <summary>非 null 时替代关闭询问框（YesNoCancel 语义不变）。</summary>
+        internal Func<string, MessageBoxResult> ConfirmOverride { get; set; }
+
+        /// <summary>非 null 时替代「仅告知」的警告框（草稿拒关 / 写盘失败等）。</summary>
+        internal Action<string> WarnOverride { get; set; }
+
+        /// <summary>非 null 时替代「草稿另存为」对话框（自检注入假实现，断言被调用次数）。</summary>
+        internal Func<TabDocument, bool> SaveScratchAsOverride { get; set; }
 
         /// <summary>换行开关：新开的编辑器实例沿用当前设置。</summary>
         public bool WordWrap
@@ -392,8 +568,9 @@ namespace QuickNote.Cs.Services
         /// B2：启动时把 <c>__unsaved_*</c> 回收成临时标签（按时间戳从旧到新，最后一个获得焦点）。
         /// 返回回收的标签数。
         ///
-        /// **回收后不删文件**：等用户下次真退出时按新状态重写，避免「回收即删」丢内容。
-        /// 空文件也不删，只是不建标签（与 py 的差别，py 会 remove，卡D 故意更保守）。
+        /// 卡U §2.4：恢复成功后「消费」掉存档（rename → .restored → 删）——
+        /// 否则每次启动都把同一份内容再回收一遍，标签越积越多。
+        /// 空文件仍不建标签、不动盘（沿用卡D 的保守口径）。
         /// </summary>
         public int RestoreUnsavedTabs()
         {
@@ -449,10 +626,124 @@ namespace QuickNote.Cs.Services
                 ApplyHeader(doc);
                 restored++;
                 Log.Info("TabManager：已恢复未保存标签 " + entry.Item3 + "（" + entry.Item1 + "）");
+
+                // 卡U §2.4：恢复成功才「消费」存档 —— 先 rename 成 .restored，再删。
+                // 删不掉就留 .restored（不匹配 __unsaved_*.md，下次不会再恢复一遍）。
+                ConsumeUnsavedFile(entry.Item1);
             }
 
             if (restored > 0) Report("已恢复 " + restored + " 个未保存的临时标签");
             return restored;
+        }
+
+        // ---------------------------------------------------------------- 卡U §2.2 / §2.3 / §2.4
+
+        /// <summary>
+        /// 卡U §2.2：退出时同步保存一个「有磁盘落点」的标签。
+        ///
+        /// 为什么不用 <see cref="SaveAsync(TabDocument)"/>：那边是 <c>await ... ConfigureAwait(true)</c>，
+        /// 在退出路径（UI 线程同步阻塞）里等它会把续体排到已被占住的 Dispatcher 上 —— 直接死锁。
+        /// 这里只等 store 的 Task（LocalFileStore 内部是 ConfigureAwait(false)），写完立刻回 UI 线程改脏标记。
+        /// 失败不弹框（退出时不该再拦人），只 Log.Warn + 状态栏。
+        /// </summary>
+        public bool SaveOnExit(TabDocument doc)
+        {
+            if (doc == null || doc.Editor == null) return false;
+            if (doc.IsScratch) return SaveScratchAs(doc);
+
+            try
+            {
+                doc.Store.WriteTextAsync(doc.Path, doc.Editor.Text).GetAwaiter().GetResult();
+                doc.Editor.MarkSaved();
+                ApplyHeader(doc);
+                Report("已保存：" + doc.BaseHeader);
+                Log.Info("TabManager：退出前已保存 " + doc.FullLocation);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("TabManager：退出前保存失败（" + doc.FullLocation + "）：" + ex.Message);
+                Report("退出前保存失败：" + doc.BaseHeader + "（" + ex.Message + "）");
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// 卡U §2.4：消费掉一个已恢复的 <c>__unsaved_*.md</c> —— 先 rename 成 <c>.restored</c> 再删。
+        /// 删不掉就留 <c>.restored</c>（不匹配恢复用的正则，下次不会再被回收），并记一条 Warn。
+        /// 全程不抛：回收流程不能因为一个删不掉的旧文件就中断。
+        /// </summary>
+        private void ConsumeUnsavedFile(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return;
+
+            string parked = path + ".restored";
+            try
+            {
+                if (File.Exists(parked)) File.Delete(parked);
+                File.Move(path, parked);
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("TabManager：未保存存档改名失败（保留原文件，下次会再恢复）：" + path + "：" + ex.Message);
+                return;
+            }
+
+            try
+            {
+                File.Delete(parked);
+                Log.Info("TabManager：已消费未保存存档 " + path);
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("TabManager：.restored 删除失败（留着，不参与下次恢复）：" + parked + "：" + ex.Message);
+                Report("未能清理存档文件：" + Path.GetFileName(parked));
+            }
+        }
+
+        /// <summary>
+        /// 卡U §2.3：把一条 <c>__unsaved_*.md</c> 存档打开成临时标签（树里「[存档]」节点双击/展开）。
+        /// 名称取正则里的第二组（原始标题），内容原样读入并视为已落盘（脏标记只对本次会话的改动负责）。
+        /// 读失败返回 null 并报状态栏 —— 不抛给树。
+        /// </summary>
+        public TabDocument OpenUnsavedArchive(string fullPath)
+        {
+            if (string.IsNullOrWhiteSpace(fullPath)) return null;
+
+            string fileName;
+            try { fileName = Path.GetFileName(fullPath); }
+            catch (Exception ex)
+            {
+                Log.Warn("TabManager：存档路径非法：" + fullPath + "：" + ex.Message);
+                return null;
+            }
+
+            Match m = UnsavedFilePattern.Match(fileName ?? string.Empty);
+            string display = m.Success ? m.Groups[2].Value : Path.GetFileNameWithoutExtension(fileName);
+
+            string text;
+            try { text = File.ReadAllText(fullPath, Encoding.UTF8); }
+            catch (Exception ex)
+            {
+                Log.Warn("TabManager：读存档失败 " + fullPath + "：" + ex.Message);
+                Report("读存档失败：" + (fileName ?? fullPath) + "（" + ex.Message + "）");
+                return null;
+            }
+
+            if (text.Trim().Length == 0)
+            {
+                Report("存档是空的：" + (fileName ?? fullPath));
+                Log.Warn("TabManager：存档内容为空，不建标签 " + fullPath);
+                return null;
+            }
+
+            _tempSeq++;
+            var doc = CreateDocument(null, null, display, text, true, false);
+            doc.Editor.MarkSaved();
+            ApplyHeader(doc);
+            Report("已打开存档：" + display);
+            Log.Info("TabManager：从存档打开临时标签 " + display + "（" + fullPath + "）");
+            return doc;
         }
 
         // ---------------------------------------------------------------- 卡L D8-10 灰色临时标签
@@ -728,11 +1019,15 @@ namespace QuickNote.Cs.Services
 
             // 2026-11-28（用户纠正）：**草稿不可关闭** —— py 版就有的特性，C# 重写时漏了。
             // 草稿是唯一常驻标签（IsDraft），关掉就等于「草稿丢了」，一律拒绝并给提示。
-            // 所有关闭入口（Ctrl+W / 双击标签 / 右键「关闭」「关闭其他」）都汇聚到这里，一处挡全。
+            // 所有关闭入口（Ctrl+W / 双击标签 / 右键「关闭」「关闭其他」「关闭全部」）都汇聚到这里，一处挡全。
+            //
+            // 卡U §2.1：以前只在状态栏给一句话，用户看不见；改成**弹窗说明**（纯告知，不参与 Yes/No 语义）。
             if (doc.IsDraft)
             {
                 Report("草稿不可关闭（常驻标签）");
                 Log.Info("TabManager：拒绝关闭草稿标签");
+                Warn("「草稿」是常驻标签，不能关闭。\n\n"
+                     + "它是随时可写的那一页，输入会自动保存到 data\\__scratch.md，下次启动原样恢复。");
                 return false;
             }
 
@@ -752,7 +1047,7 @@ namespace QuickNote.Cs.Services
             return true;
         }
 
-        /// <summary>关闭除指定标签以外的所有标签。</summary>
+        /// <summary>关闭除指定标签以外的所有标签（草稿不算「可关闭的标签」，直接跳过）。</summary>
         public async Task CloseOthersAsync(TabDocument keep)
         {
             if (keep == null) return;
@@ -760,6 +1055,22 @@ namespace QuickNote.Cs.Services
             foreach (var doc in Documents.ToList())
             {
                 if (ReferenceEquals(doc, keep)) continue;
+                // 草稿恒不可关：以前走到它会返回 false 直接 return，导致「关闭其他」一个也没关掉
+                if (doc.IsDraft) continue;
+                if (!await CloseAsync(doc).ConfigureAwait(true)) return;
+            }
+        }
+
+        /// <summary>
+        /// 卡U §2.1：关闭**全部**标签（右键「关闭全部」入口）。
+        /// 草稿跳过（它本来就不能关，也不该因为它在列表首位就把整轮关掉）；
+        /// 任何一个标签被用户取消 ⇒ 立即停手，与「关闭其他」同语义。
+        /// </summary>
+        public async Task CloseAllAsync()
+        {
+            foreach (var doc in Documents.ToList())
+            {
+                if (doc == null || doc.IsDraft) continue;
                 if (!await CloseAsync(doc).ConfigureAwait(true)) return;
             }
         }
@@ -831,6 +1142,8 @@ namespace QuickNote.Cs.Services
                 Tag = doc,
                 ToolTip = doc.FullLocation
             };
+            // 卡S §2.3：底色模板随标签一起贴（开关关闭时是 null ⇒ 主题默认底色）
+            item.HeaderTemplate = BuildHeaderTemplate(_tabColorByKind, UiTheme.IsDark);
             doc.Item = item;
             item.ContextMenu = BuildTabMenu(doc);
 
@@ -882,6 +1195,8 @@ namespace QuickNote.Cs.Services
 
             menu.Items.Add(MenuItemFor("关闭", delegate { Run(CloseAsync(doc)); }));
             menu.Items.Add(MenuItemFor("关闭其他", delegate { Run(CloseOthersAsync(doc)); }));
+            // 卡U §2.1：第 5 个关闭入口（关闭全部）—— 同样只在 CloseAsync 一处判态
+            menu.Items.Add(MenuItemFor("关闭全部", delegate { Run(CloseAllAsync()); }));
             menu.Items.Add(new Separator());
             menu.Items.Add(MenuItemFor("重命名", delegate { RenameTab(doc); }));
             menu.Items.Add(MenuItemFor("复制完整路径", delegate { CopyFullPath(doc); }));
@@ -898,6 +1213,19 @@ namespace QuickNote.Cs.Services
 
         private bool SaveScratchAs(TabDocument doc)
         {
+            // 卡U：自检注入假实现（真对话框会挂死无窗口的 --selftest 进程）
+            var hook = SaveScratchAsOverride;
+            if (hook != null)
+            {
+                try { return hook(doc); }
+                catch (Exception ex)
+                {
+                    Log.Error("TabManager：草稿另存（注入实现）失败：" + ex);
+                    Report("另存失败：" + ex.Message);
+                    return false;
+                }
+            }
+
             if (SuppressPrompts)
             {
                 Report("草稿另存需要交互，本轮已跳过");
@@ -946,6 +1274,17 @@ namespace QuickNote.Cs.Services
 
         private MessageBoxResult Confirm(string message)
         {
+            var hook = ConfirmOverride;
+            if (hook != null)
+            {
+                try { return hook(message); }
+                catch (Exception ex)
+                {
+                    Log.Warn("TabManager：关闭询问委托异常（按取消处理）：" + ex.Message);
+                    return MessageBoxResult.Cancel;
+                }
+            }
+
             if (SuppressPrompts) return MessageBoxResult.No;
 
             var owner = Host != null ? Window.GetWindow(Host) : null;
@@ -956,6 +1295,14 @@ namespace QuickNote.Cs.Services
 
         private void Warn(string message)
         {
+            var hook = WarnOverride;
+            if (hook != null)
+            {
+                try { hook(message); }
+                catch (Exception ex) { Log.Warn("TabManager：警告框委托异常：" + ex.Message); }
+                return;
+            }
+
             if (SuppressPrompts) return;
 
             var owner = Host != null ? Window.GetWindow(Host) : null;

@@ -1,0 +1,80 @@
+# HANDOFF — 卡V：文件树过滤（B 方案：过滤即检索，用结果重建树）
+
+> 工作目录（CB 的 cwd）= `C:\Users\HTPC\WorkBuddy\Claw\claw-tools\quicknote-cs`
+> 基线 = **卡U 交付后**的工作树（`SELFTEST` 分母 ≥ 216）。
+> 产物写 `card0-skeleton\_cb_out\20261129-cardV\**`；**哨兵文件名 `VERIFY-cardV.txt`**（交付物第一项必须同名）。
+
+## 一、为什么做
+
+文件树现在**没有过滤**，用户找文件靠独立的「文件搜索」弹窗。历史上 py 版在 tkinter `Treeview` 上自己写过滤写不明白（Treeview 没有过滤视图层，只能删/重建节点）——所以这次不是“给树加个 Filter”，而是按用户拍板的 **B 方案**：**过滤 = 检索 → 用结果重建一棵结果树**。
+
+语义（用户拍板，不许改）：
+
+- 输入关键字 ⇒ 走 `IFileStore` 检索 ⇒ 结果重建树（保留祖先链，可点开）；
+- 清空关键字 / 按 Esc ⇒ **恢复到原懒加载树**，节点数复位、不重复挂载；
+- 检索有防抖、有上限、可取消。
+
+## 二、定案
+
+> **边界提醒**：独立「文件搜索」弹窗（`FileSearchPopup` + `EverythingSdk` + `Ctrl+Shift+F`）的**退役**由后续的 cardW 承接，**本卡不许动它**——本卡只让树自己具备过滤能力。
+
+### 2.1 交互
+
+- 树面板顶部加一个过滤框（占位「过滤文件名…」），与现有「文件搜索」弹窗并存、互不替代。
+- 输入 300ms 防抖；`Esc` 或清空即复位。
+- 检索中在树上显示「检索中…」；结果为空显示「无匹配」。
+
+### 2.2 检索口径（B 方案，带硬边界）
+
+- 范围：**当前选中根**（本地/远端/临时）之下，从该根开始递归 `IFileStore.ListAsync`。
+- **深度上限 4 层、结果上限 200 条**（超出截断，状态栏提示「已截断，仅显示前 200 条」）。
+- 每次新检索**取消上一次**（`CancellationTokenSource.Cancel()`），只有最后一次结果落地。
+- 匹配规则：文件名 `IndexOf(keyword, OrdinalIgnoreCase)`；目录命中也保留（但只作为祖先链出现，除非目录名本身命中）。
+
+### 2.3 树重建
+
+- 结果树节点复用现有 `TreeItem`/`NodeContext` 模型（`type` + `path` 相对根），**不要新建第二套节点类型**。
+- 祖先链要能展开（点目录节点仍可展开其真实子项，走原懒加载）。
+- 退出过滤后：`Tree.Items` 恢复为三个根节点 + 原懒加载状态（**清空过滤时不要重新拉一次全量**）。
+
+### 2.4 可改文件（白名单）
+
+- `Views\FileTreePane.xaml(.cs)`（主战场）、`Views\EditorWindow.xaml(.cs)`（仅把过滤框接进布局与快捷键兜底）、`SelfTestRunner.cs`（只加断言）
+- 如确需在 `IFileStore` 上加检索入口：只许加**默认实现的新方法**，不许改既有签名（`card2-webdav` 的 35 个测试必须仍全绿）。
+- **禁改**：`Services\TabManager.cs`、`Services\UpdateCheck.cs`、`Views\SettingsWindow.xaml.cs`、`Views\SettingsPages\**`、`Services\Panel*`、`card5-localcal\**`、py 版、`~/.dsh\**`
+
+## 三、验收（机械判据，全部代码级；不做 UI 视觉判断）
+
+```
+cd C:\Users\HTPC\WorkBuddy\Claw\claw-tools\quicknote-cs
+dotnet build card0-skeleton\src\QuickNote.Cs\QuickNote.Cs.csproj -c Release    # ① : error = 0
+dotnet test  card2-webdav\FileStore.sln -c Release                             # ② 35/35 全绿（若动了 IFileStore）
+QuickNote.Cs.exe --selftest --ui --batch-z                                     # ③ PASS n/n，n ≥ 卡U 基线 + 5，逐条不降
+```
+
+新增断言（名称固定，5 条）：
+
+| 断言 | 判据 |
+|---|---|
+| `tree-filter-search` | 假 store 造 `a.md / b.txt / c/a.md` ⇒ 过滤 `md` ⇒ 结果节点含 `a.md`、`c/a.md`，且祖先链 `c` 存在 |
+| `tree-filter-debounce` | 连续 5 次输入（间隔 <300ms）⇒ 假 store 的 `ListAsync` 调用次数 = 1 |
+| `tree-filter-limit` | 假 store 返 500 条 ⇒ 结果节点数 = 200，状态栏出现「已截断」 |
+| `tree-filter-reset` | 过滤后再清空 ⇒ `Tree.Items.Count` 回到根节点数（3），且假 store 调用次数不再增加 |
+| `tree-filter-race` | 第一次检索未完成时发起第二次 ⇒ 只有第二次结果落地（第一次被取消，断言落地次数 = 1） |
+
+交付物：`VERIFY-cardV.txt`（哨兵）、`NOTES.txt`、`DIFF.txt`、`build.log`、`selftest-batch-z-*.txt`、`filestore-test.txt`（若动了 card2）。
+
+## 四、护栏（违反即打回）
+
+1. **不做 UI 视觉判断**：不截图、不看观感、不写视觉断言。
+2. **不许改既有断言的数值或语义**；新增只能加。
+3. **不许吞异常**：检索失败要状态栏 + `Log.Warn`，不许静默变空树。
+4. **不许**在清空过滤时重新全量拉一次（会让远端卡死）。
+5. 每文件一次写成，禁回读自己产物再补全；产物只落 `_cb_out\20261129-cardV\`。
+6. 不整目录覆盖、不改版本号、不打包。
+
+## 五、判断权
+
+- 允许：白名单内实现 + 5 条新断言。
+- 拿不准 ⇒ `defer` + 理由写 `NOTES.txt`。
+- 时间盒 50 分钟。

@@ -1,0 +1,66 @@
+# HANDOFF — 卡W：文件搜索弹窗退役（树过滤已替代）
+
+> 工作目录（CB 的 cwd）= `C:\Users\HTPC\WorkBuddy\Claw\claw-tools\quicknote-cs`
+> 基线 = **卡V 交付后**的工作树（树已具备过滤能力）。
+> 产物写 `card0-skeleton\_cb_out\20261129-cardW\**`；**哨兵文件名 `VERIFY-cardW.txt`**。
+
+## 一、为什么做
+
+树自己有了过滤（cardV，B 方案：过滤即检索 → 结果重建树）之后，独立的「文件搜索」弹窗就是重复能力：
+
+- 用户原话：「v卡 做对树形筛选后 那个文件搜索的框就能退役了 要清除代码」
+- 它当年存在的原因就是**树不会过滤**（py 版在 tkinter Treeview 上写不明白过滤）；现在前提消失。
+
+**这是删除类任务**：先列清单、再删、删完复核。红线：删除前必须用完整路径确认对象，不许顺手多删。
+
+## 二、删除清单（引用面已核，11 个文件 / 约 83 处）
+
+| # | 对象 | 说明 |
+|---|---|---|
+| 1 | `Views\FileSearchPopup.xaml(.cs)` | **整文件删除**（弹窗本体） |
+| 2 | `Services\EverythingSdk.cs` | **整文件删除**（若全仓除它自身外无引用；删前 grep 确认） |
+| 3 | `EditorWindow.xaml` / `.xaml.cs` | 删 `OpenFileSearch()`、`OnSearchFileClick`、`IsSearchHotkey`、`RebuildWindowHotkeys` 里 search 分支、`OnWindowPreviewKeyDown` 里 search 兜底、菜单「查找文件」项、启动气泡里的 `Ctrl+Shift+F 搜索文件` 文案 |
+| 4 | `AppShell.cs` | 删 `ResolveSearchSpec` 及搜索规格解析（11 处） |
+| 5 | `Views\SettingsPages\HotkeyPage.xaml(.cs)` | 删「文件搜索热键」这一行与 `SearchHotkeyEntry` |
+| 6 | `Views\SettingsWindow.xaml.cs` | 删 `SearchHotkeyBox` 属性、`InvalidInput` 绑定、热键校验数组里的那一项、`SetFieldValue/GetFieldValue` 的 `search_hotkey` 分支 |
+| 7 | `MenuCommands.cs` | 删「查找文件」命令占位 |
+| 8 | 配置键 `search_hotkey` | **保留读取**（旧配置文件里有这个键，读了不许崩、不许报错）；只是不再注册热键。写入端可以保留原值不覆盖 |
+| 9 | `bin\Release\Everything64.dll` | **保留文件**（属运行时依赖与发布物，删不删由主 agent 决定）；本卡只删代码引用 |
+| 10 | `SelfTestRunner.cs` | 删 16 处与搜索弹窗/搜热键相关的断言与辅助 |
+
+## 三、验收（机械判据；**本卡允许分母下降，但必须列清单**）
+
+```
+cd C:\Users\HTPC\WorkBuddy\Claw\claw-tools\quicknote-cs
+dotnet build card0-skeleton\src\QuickNote.Cs\QuickNote.Cs.csproj -c Release    # ① : error = 0
+QuickNote.Cs.exe --selftest --ui --batch-z                                     # ② 全绿；分母从卡V 基线下降，逐条不降
+```
+
+| 判据 | 内容 |
+|---|---|
+| `grep-no-search-popup` | 全仓 `FileSearchPopup` / `OpenFileSearch` 命中数 = **0**（排除 obj） |
+| `grep-no-everything` | 全仓 `EverythingSdk` / `Everything64` 命中数 = **0**（代码层；dll 文件不算） |
+| `menu-item-count` | 菜单项总数比卡V 基线少 1，且不含「查找文件」 |
+| `hotkey-registered-count` | 启动后注册的全局热键数 = **5**（原 6，少了文件搜索那条） |
+| `legacy-search-hotkey-tolerated` | 配置文件里仍写 `search_hotkey = "ctrl+shift+f"` ⇒ 启动不崩、`Log.Warn` 一条「已退役，忽略」 |
+| `bubble-text-no-search` | 启动气泡文案不含 `Ctrl+Shift+F` |
+| `selftest-removal-listed` | `VERIFY-cardW.txt` 里列出：删除的断言名清单 + 分母 before/after |
+
+**分母豁免说明（写在卡里，避免执行体纠结）**：功能退役导致断言减少是**预期**的；但必须满足 ① 删的都是「搜索弹窗/搜热键」专属断言，② 其余断言一条不少且逐条 `ok=true`，③ 清单可核对。
+
+交付物：`VERIFY-cardW.txt`（哨兵）、`NOTES.txt`、`DIFF.txt`、`build.log`、`selftest-batch-z-*.txt`、`grep-before-after.txt`。
+
+## 四、护栏（违反即打回）
+
+1. **删除前必须列清单**：每个待删文件的完整路径 + 引用点，写进 `NOTES.txt`，附 `grep` 前后计数。
+2. **不做 UI 视觉判断**：不截图、不看观感。
+3. **不许顺手删别的**（例如 `SearchBar` 是编辑区内查找，**保留**；`FileTreePane` 是树本体，**保留**）。
+4. **不许吞异常**：退役键的容错走 `Log.Warn`。
+5. 每文件一次写成；产物只落 `_cb_out\20261129-cardW\`。
+6. 不整目录覆盖、不改版本号、不打包。
+
+## 五、判断权
+
+- 允许：上表 1–10 的删除与配套改动。
+- 拿不准（例如某处引用看起来“还能用”）⇒ `defer` + 理由写 `NOTES.txt`，宁可少删一处，不许猜。
+- 时间盒 40 分钟。

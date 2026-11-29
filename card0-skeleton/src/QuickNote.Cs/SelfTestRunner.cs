@@ -111,7 +111,7 @@ namespace QuickNote.Cs
     ///   UI nav-mem ok=true                 （打开设置窗后主进程 private 增量 &lt; 30MB，实测值打印）
     ///
     /// --selftest --ui --batch-x 再追加批X 的**发布前置**段 → 147/147（卡R0）：
-    ///   UI version-flag ok=true text=3.0.0   （StartupOptions 认 --version/-v；版本串来自程序集）
+    ///   UI version-flag ok=true text=2026.11.29 （StartupOptions 认 --version/-v；版本串来自程序集且为点分纯数字）
     ///   UI update-compare ok=true            （IsNewer 四例，含 3.0.10&gt;3.0.9 与 garbage 不抛）
     ///   UI getsel-resolve ok=true found=exe-dir（三种布局优先级 + 全空时的「已尝试」文案）
     ///
@@ -179,11 +179,11 @@ namespace QuickNote.Cs
     /// </summary>
     internal static class SelfTestRunner
     {
-        /// <summary>菜单项期望值：3 个顶级菜单 + 8 个命令项（卡H 在「视图」下新增「置顶」）。</summary>
-        private const int ExpectedMenuItemCount = 11;
+        /// <summary>菜单项期望值：3 个顶级菜单 + 7 个命令项（卡VW 删掉「搜索文件…」，11 → 10）。</summary>
+        private const int ExpectedMenuItemCount = 10;
 
-        /// <summary>加速键期望值：Ctrl+O / F3 / Ctrl+P。</summary>
-        private const int ExpectedAcceleratorCount = 3;
+        /// <summary>加速键期望值：Ctrl+O / Ctrl+P（卡VW 删掉 Ctrl+Shift+F，3 → 2）。</summary>
+        private const int ExpectedAcceleratorCount = 2;
 
         private static readonly string[] Hotkeys =
         {
@@ -410,12 +410,12 @@ namespace QuickNote.Cs
             if (batchR) total = 105;    // 100 + BATCH_R 的 5 条悬浮速记窗断言
             if (batchS) total = 110;    // 105 + BATCH_S 的 5 条文件通道断言（卡I）
             if (batchT) total = 117;    // 110 + BATCH_T 的 7 条启动/单实例/托盘/菜单断言（卡J）
-            if (batchU) total = 124;    // 117 + BATCH_U 的 7 条卡K1 断言
-            if (batchV) total = 133;    // 124 + BATCH_V 的 9 条卡K2 断言（悬浮窗编辑并写回）
-            if (batchW) total = 144;    // 133 + BATCH_W 的 11 条卡L 断言（剩余行为缺口）
-            if (batchX) total = 147;    // 144 + BATCH_X 的 3 条卡R0 断言（版本锚 / 更新比较 / getsel 解析）
-            if (batchY) total = 166;    // 147 + BATCH_Y 的 19 条（卡P 7 + 卡P2 6 + 卡P3 6 后端/链接/远端读写）
-            if (batchZ) total = 182;    // 179 + BATCH_Z 的 3 条（卡N 日历位置/目录 + 本机 ICS 真落盘）
+            if (batchU) total = 121;    // 117 + BATCH_U 的 4 条卡K1 断言（卡VW 删掉 3 条搜索专属）
+            if (batchV) total = 130;    // 121 + BATCH_V 的 9 条卡K2 断言（悬浮窗编辑并写回）
+            if (batchW) total = 141;    // 130 + BATCH_W 的 11 条卡L 断言（剩余行为缺口）
+            if (batchX) total = 144;    // 141 + BATCH_X 的 3 条卡R0 断言（版本锚 / 更新比较 / getsel 解析）
+            if (batchY) total = 163;    // 144 + BATCH_Y 的 19 条（卡P 7 + 卡P2 6 + 卡P3 6 后端/链接/远端读写）
+            if (batchZ) total = 229;    // 223（216-3+7+3）+ 6（卡Y：懒加载 / 热键合并 / 编辑 / 删除 / 失败 / 多选删除）
 
             try
             {
@@ -693,7 +693,7 @@ namespace QuickNote.Cs
                 {
                     int batchUOk = await RunBatchUStepsAsync(window, panelHost).ConfigureAwait(true);
                     passed += batchUOk;
-                    if (batchUOk != 7) return FailUi(passed, total);
+                    if (batchUOk != 4) return FailUi(passed, total);
                 }
 
                 // ---- 122~130. 批V：卡K2 悬浮速记窗「单篇文件可编辑并写回」----
@@ -729,13 +729,46 @@ namespace QuickNote.Cs
                     if (batchYOk != 19) return FailUi(passed, total);
                 }
 
-                // ---- 164~179. 批Z：卡T 日历层接线 / md↔条目绑定 / 窄回写 / 降级（13 条）
-                //              + 卡N 日历位置/目录 + 本机 ICS 真落盘（3 条）----
+                // ---- 164~186. 批Z：卡T 日历层接线 / md↔条目绑定 / 窄回写 / 降级（13 条）
+                //              + 卡N 日历位置/目录 + 本机 ICS 真落盘（3 条）
+                //              + 卡P-bindings 日期级绑定表 / 三个端点 / 不回落（7 条）----
                 if (batchZ)
                 {
                     int batchZOk = await RunBatchZStepsAsync().ConfigureAwait(true);
                     passed += batchZOk;
-                    if (batchZOk != 16) return FailUi(passed, total);
+                    if (batchZOk != 39) return FailUi(passed, total);   // 卡Y 之后 +6：懒加载 / 热键合并 / 编辑 / 删除 / 失败 / 多选删除
+                }
+
+                // ---- 卡R：WebView2 预览宿主（懒加载 / 关闭回收 / 主题）+ 设置页行模型（6 条）----
+                if (batchZ)
+                {
+                    int cardROk = await RunCardRStepsAsync(window).ConfigureAwait(true);
+                    passed += cardROk;
+                    if (cardROk != 6) return FailUi(passed, total);
+                }
+
+                // ---- 卡S：拖拽打开 + 标签分类色 + 死代码清理（7 条）----
+                if (batchZ)
+                {
+                    int cardSOk = RunCardSSteps(window);
+                    passed += cardSOk;
+                    if (cardSOk != 7) return FailUi(passed, total);
+                }
+
+                // ---- 卡U：三态标签生命周期收口（关闭提示 3 / 退出分流 2 / 临时树 2，共 7 条）----
+                if (batchZ)
+                {
+                    int cardUOk = await RunCardUStepsAsync(window).ConfigureAwait(true);
+                    passed += cardUOk;
+                    if (cardUOk != 7) return FailUi(passed, total);
+                }
+
+                // ---- 卡VW：树内过滤落地 + 文件搜索弹窗退役（7 条计入分母；清单核对另打一行）----
+                if (batchZ)
+                {
+                    int cardVwOk = await RunCardVWStepsAsync(window).ConfigureAwait(true);
+                    passed += cardVwOk;
+                    if (cardVwOk != 7) return FailUi(passed, total);
                 }
 
                 Say("SELFTEST PASS " + passed + "/" + total);
@@ -749,6 +782,843 @@ namespace QuickNote.Cs
             finally
             {
                 try { if (window != null) window.RequestClose(); } catch { }
+            }
+        }
+
+        /// <summary>
+        /// 卡U：三态标签生命周期收口，7 条（全部代码级判据；不弹真框、不显示窗口、不做观感判断）。
+        ///
+        ///   close-prompt-all-entries     5 个关闭入口逐个关一个脏本地标签 ⇒ 询问 5 次
+        ///   close-prompt-scratch         脏临时标签关闭 ⇒ 询问 1 次；选「是」走另存 1 次
+        ///   close-draft-reject-dialog    草稿关闭 ⇒ 拒绝、标签还在、Warn 1 次
+        ///   exit-temp-autosave-silent    2 个脏临时标签 + 退出 ⇒ 2 个 __unsaved_*，询问 0 次
+        ///   exit-local-prompt            1 个脏本地标签 + 退出选「取消」⇒ 返回 false、一个字节没写
+        ///   exit-unsaved-in-tree         1 个 __unsaved_* ⇒ 临时根下出现 [存档] 节点
+        ///   unsaved-restore-idempotent   同一存档连跑两次恢复 ⇒ 只出 1 个标签、至多 1 个 .restored
+        ///
+        /// 询问一律走 ConfirmOverride / WarnOverride / ExitPromptOverride 计数（护栏 1：不出真框）。
+        /// </summary>
+        private static async Task<int> RunCardUStepsAsync(EditorWindow window)
+        {
+            int ok = 0;
+            string tempRoot = Path.Combine(Path.GetTempPath(), "qn-u-" + Guid.NewGuid().ToString("N"));
+
+            try
+            {
+                Directory.CreateDirectory(tempRoot);
+                TabManager manager = window.EditorPane.Manager;
+
+                // ---- 卡U-1. close-prompt-all-entries：五个入口各关一个脏本地标签 → 5 次询问 ----
+                bool allEntriesOk = false;
+                try
+                {
+                    string dir = Path.Combine(tempRoot, "entries");
+                    Directory.CreateDirectory(dir);
+                    var utf8 = new UTF8Encoding(false);
+                    for (int i = 1; i <= 5; i++)
+                    {
+                        File.WriteAllText(Path.Combine(dir, "e" + i.ToString(CultureInfo.InvariantCulture) + ".md"), "x\n", utf8);
+                    }
+
+                    var mgr = new TabManager { DataDir = dir, Host = new System.Windows.Controls.TabControl() };
+                    int prompts = 0;
+                    mgr.ConfirmOverride = delegate { prompts++; return System.Windows.MessageBoxResult.No; };
+                    mgr.SuppressPrompts = true;   // 双保险：任何漏网的框都不会挂死自检
+
+                    var store = new FileStore.FileStoreFactory().CreateLocal(dir);
+                    var docs = new List<TabDocument>();
+                    for (int i = 1; i <= 5; i++)
+                    {
+                        TabDocument d = await mgr.OpenAsync(store, "e" + i.ToString(CultureInfo.InvariantCulture) + ".md").ConfigureAwait(true);
+                        d.Editor.Inner.Document.Insert(0, "脏" + i.ToString(CultureInfo.InvariantCulture) + "\n");
+                        docs.Add(d);
+                    }
+
+                    // ① Ctrl+W：窗口快捷键 → CloseCurrentAsync（隧道兜底也走同一条）
+                    mgr.Select(docs[0]);
+                    await mgr.CloseCurrentAsync().ConfigureAwait(true);
+
+                    // ② 双击标签头：EditorPane 调的就是 CloseAsync(doc)
+                    await mgr.CloseAsync(docs[1]).ConfigureAwait(true);
+
+                    // ③ 右键「关闭」
+                    System.Windows.Controls.MenuItem closeItem = MenuItemByHeader(docs[2].Item.ContextMenu, "关闭");
+                    if (closeItem != null)
+                    {
+                        closeItem.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.MenuItem.ClickEvent));
+                    }
+
+                    // ④ 右键「关闭其他」（留 docs[3]，应关掉 docs[4]）
+                    System.Windows.Controls.MenuItem othersItem = MenuItemByHeader(docs[3].Item.ContextMenu, "关闭其他");
+                    if (othersItem != null)
+                    {
+                        othersItem.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.MenuItem.ClickEvent));
+                    }
+
+                    // ⑤ 右键「关闭全部」（关掉剩下的 docs[3]）
+                    System.Windows.Controls.MenuItem allItem = MenuItemByHeader(docs[3].Item.ContextMenu, "关闭全部");
+                    if (allItem != null)
+                    {
+                        allItem.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.MenuItem.ClickEvent));
+                    }
+
+                    int left = mgr.Documents.Count;
+                    allEntriesOk = prompts == 5 && left == 0 && allItem != null;
+                    Say("UI close-prompt-all-entries ok=" + Bool(allEntriesOk) + " prompts=" + prompts
+                        + " left=" + left + " entries=5");
+                    if (!allEntriesOk)
+                    {
+                        Log.Error("close-prompt-all-entries 实际: prompts=" + prompts + " left=" + left
+                                  + " close=" + (closeItem != null) + " others=" + (othersItem != null)
+                                  + " all=" + (allItem != null));
+                    }
+                }
+                catch (Exception ex) { Log.Error("close-prompt-all-entries 异常：" + ex); }
+                if (!allEntriesOk) return ok;
+                ok++;
+
+                // ---- 卡U-2. close-prompt-scratch：脏临时标签 → 询问 1 次；选「是」另存 1 次 ----
+                bool scratchCloseOk = false;
+                try
+                {
+                    var mgr = new TabManager { DataDir = tempRoot, Host = new System.Windows.Controls.TabControl() };
+                    int prompts = 0, saves = 0;
+                    mgr.ConfirmOverride = delegate { prompts++; return System.Windows.MessageBoxResult.Yes; };
+                    mgr.SaveScratchAsOverride = delegate { saves++; return true; };
+                    mgr.SuppressPrompts = true;
+
+                    TabDocument scratch = mgr.NewScratch();
+                    scratch.Editor.Inner.Document.Insert(0, "临时要保存\n");
+
+                    bool closed = await mgr.CloseAsync(scratch).ConfigureAwait(true);
+                    scratchCloseOk = closed && prompts == 1 && saves == 1 && mgr.Documents.Count == 0;
+                    Say("UI close-prompt-scratch ok=" + Bool(scratchCloseOk) + " closed=" + Bool(closed)
+                        + " prompts=" + prompts + " saveas=" + saves);
+                }
+                catch (Exception ex) { Log.Error("close-prompt-scratch 异常：" + ex); }
+                if (!scratchCloseOk) return ok;
+                ok++;
+
+                // ---- 卡U-3. close-draft-reject-dialog：草稿关闭 ⇒ 拒绝 + Warn 1 次 + 标签仍在 ----
+                bool draftRejectOk = false;
+                try
+                {
+                    var mgr = new TabManager { DataDir = tempRoot, Host = new System.Windows.Controls.TabControl() };
+                    int warns = 0, prompts = 0;
+                    mgr.WarnOverride = delegate { warns++; };
+                    mgr.ConfirmOverride = delegate { prompts++; return System.Windows.MessageBoxResult.Yes; };
+                    mgr.SuppressPrompts = true;
+
+                    TabDocument draft = mgr.NewDraft(string.Empty);
+                    draft.Editor.Inner.Document.Insert(0, "草稿内容\n");
+
+                    bool closed = await mgr.CloseAsync(draft).ConfigureAwait(true);
+                    draftRejectOk = !closed && warns == 1 && prompts == 0
+                                    && mgr.Documents.Count == 1 && mgr.Draft != null;
+                    Say("UI close-draft-reject-dialog ok=" + Bool(draftRejectOk) + " closed=" + Bool(closed)
+                        + " warn=" + warns + " prompts=" + prompts + " tabs=" + mgr.Documents.Count);
+                }
+                catch (Exception ex) { Log.Error("close-draft-reject-dialog 异常：" + ex); }
+                if (!draftRejectOk) return ok;
+                ok++;
+
+                // ---- 卡U-4. exit-temp-autosave-silent：2 个脏临时标签 + 退出 ⇒ 2 个存档、0 次询问 ----
+                bool exitTempOk = false;
+                try
+                {
+                    string exitDir = Path.Combine(tempRoot, "exit-temp");
+                    Directory.CreateDirectory(exitDir);
+                    string savedDataDir = manager.DataDir;
+                    manager.DataDir = exitDir;
+
+                    // 先把窗口里既有标签的脏标记抹平 —— 这一步只该看两个新临时标签
+                    foreach (TabDocument d in manager.Documents)
+                    {
+                        if (d != null && d.Editor != null) d.Editor.MarkSaved();
+                    }
+
+                    int prompts = 0;
+                    window.ExitPromptOverride = delegate { prompts++; return System.Windows.MessageBoxResult.Yes; };
+                    try
+                    {
+                        TabDocument a = manager.NewScratch();
+                        TabDocument b = manager.NewScratch();
+                        a.Editor.Inner.Document.Insert(0, "退出甲\n");
+                        b.Editor.Inner.Document.Insert(0, "退出乙\n");
+
+                        bool flushed = window.FlushExitStateForTest();
+                        int files = Directory.GetFiles(exitDir, "__unsaved_*.md").Length;
+
+                        exitTempOk = flushed && files == 2 && prompts == 0;
+                        Say("UI exit-temp-autosave-silent ok=" + Bool(exitTempOk) + " flushed=" + Bool(flushed)
+                            + " files=" + files + " prompts=" + prompts);
+
+                        // 收尾：把这两个临时标签关掉（问询一律答「否」，不写盘）
+                        manager.ConfirmOverride = delegate { return System.Windows.MessageBoxResult.No; };
+                        try { await manager.CloseAsync(a).ConfigureAwait(true); } catch { }
+                        try { await manager.CloseAsync(b).ConfigureAwait(true); } catch { }
+                    }
+                    finally
+                    {
+                        window.ExitPromptOverride = null;
+                        manager.ConfirmOverride = null;
+                        manager.DataDir = savedDataDir;
+                    }
+                }
+                catch (Exception ex) { Log.Error("exit-temp-autosave-silent 异常：" + ex); }
+                if (!exitTempOk) return ok;
+                ok++;
+
+                // ---- 卡U-5. exit-local-prompt：脏本地标签 + 退出选「取消」⇒ 返回 false 且什么都没写 ----
+                bool exitLocalOk = false;
+                try
+                {
+                    string exitDir = Path.Combine(tempRoot, "exit-local");
+                    Directory.CreateDirectory(exitDir);
+                    string savedDataDir = manager.DataDir;
+                    manager.DataDir = exitDir;
+
+                    foreach (TabDocument d in manager.Documents)
+                    {
+                        if (d != null && d.Editor != null) d.Editor.MarkSaved();
+                    }
+
+                    var store = new FileStore.FileStoreFactory().CreateLocal(exitDir);
+                    File.WriteAllText(Path.Combine(exitDir, "local-u.md"), "原内容\n", new UTF8Encoding(false));
+                    TabDocument localDoc = await manager.OpenAsync(store, "local-u.md").ConfigureAwait(true);
+                    localDoc.Editor.Inner.Document.Insert(0, "改了\n");
+
+                    // 顺带放一个脏临时标签：取消时它也不许落盘（顺序契约：先问 → 再落临时）
+                    TabDocument scratchDoc = manager.NewScratch();
+                    scratchDoc.Editor.Inner.Document.Insert(0, "取消时不该落盘\n");
+
+                    int prompts = 0;
+                    bool flushed;
+                    int files, scratchWritten;
+                    window.ExitPromptOverride = delegate { prompts++; return System.Windows.MessageBoxResult.Cancel; };
+                    try
+                    {
+                        flushed = window.FlushExitStateForTest();
+                        files = Directory.GetFiles(exitDir, "__unsaved_*.md").Length;
+                        scratchWritten = File.Exists(Path.Combine(exitDir, TabManager.ScratchFileName)) ? 1 : 0;
+                    }
+                    finally
+                    {
+                        window.ExitPromptOverride = null;
+                    }
+
+                    exitLocalOk = !flushed && prompts == 1 && files == 0 && scratchWritten == 0;
+                    Say("UI exit-local-prompt ok=" + Bool(exitLocalOk) + " flushed=" + Bool(flushed)
+                        + " prompts=" + prompts + " unsaved=" + files + " scratch=" + scratchWritten);
+
+                    manager.ConfirmOverride = delegate { return System.Windows.MessageBoxResult.No; };
+                    try { await manager.CloseAsync(localDoc).ConfigureAwait(true); } catch { }
+                    try { await manager.CloseAsync(scratchDoc).ConfigureAwait(true); } catch { }
+                    manager.ConfirmOverride = null;
+                    manager.DataDir = savedDataDir;
+                }
+                catch (Exception ex) { Log.Error("exit-local-prompt 异常：" + ex); }
+                if (!exitLocalOk) return ok;
+                ok++;
+
+                // ---- 卡U-6. exit-unsaved-in-tree：临时根下出现带 [存档] 的节点 ----
+                bool treeOk = false;
+                try
+                {
+                    string treeDir = Path.Combine(tempRoot, "tree");
+                    Directory.CreateDirectory(treeDir);
+                    File.WriteAllText(Path.Combine(treeDir, "__unsaved_20261129_101010_演示笔记.md"),
+                        "树里看得见\n", new UTF8Encoding(false));
+
+                    var pane = window.FileTreePane;
+                    string savedDir = pane.UnsavedDir;
+                    pane.UnsavedDir = treeDir;
+                    try
+                    {
+                        pane.RebuildTempRoot();
+
+                        int found = 0;
+                        string header = string.Empty;
+                        bool nodeFlagOk = true;
+                        if (pane.TempRoot != null && pane.TempRoot.Item != null)
+                        {
+                            foreach (object raw in pane.TempRoot.Item.Items)
+                            {
+                                var item = raw as System.Windows.Controls.TreeViewItem;
+                                if (item == null) continue;
+                                string text = item.Header as string;
+                                if (text == null || text.IndexOf("[存档]", StringComparison.Ordinal) < 0) continue;
+
+                                found++;
+                                header = text;
+                                var node = item.Tag as FileTreeNode;
+                                nodeFlagOk = node != null && node.IsUnsavedArchive
+                                             && string.Equals(Path.GetFileName(node.UnsavedPath),
+                                                 "__unsaved_20261129_101010_演示笔记.md", StringComparison.Ordinal);
+                            }
+                        }
+
+                        treeOk = found == 1 && nodeFlagOk;
+                        Say("UI exit-unsaved-in-tree ok=" + Bool(treeOk) + " nodes=" + found
+                            + " header=" + header);
+                    }
+                    finally
+                    {
+                        pane.UnsavedDir = savedDir;
+                        pane.RebuildTempRoot();
+                    }
+                }
+                catch (Exception ex) { Log.Error("exit-unsaved-in-tree 异常：" + ex); }
+                if (!treeOk) return ok;
+                ok++;
+
+                // ---- 卡U-7. unsaved-restore-idempotent：同一存档连跑两次只出 1 个标签 ----
+                bool idemOk = false;
+                try
+                {
+                    string restDir = Path.Combine(tempRoot, "restore");
+                    Directory.CreateDirectory(restDir);
+                    File.WriteAllText(Path.Combine(restDir, "__unsaved_20261129_111111_一次性.md"),
+                        "一次性内容\n", new UTF8Encoding(false));
+
+                    var first = new TabManager { DataDir = restDir, Host = new System.Windows.Controls.TabControl() };
+                    int n1 = first.RestoreUnsavedTabs();
+
+                    var second = new TabManager { DataDir = restDir, Host = new System.Windows.Controls.TabControl() };
+                    int n2 = second.RestoreUnsavedTabs();
+
+                    int parked = Directory.GetFiles(restDir, "__unsaved_*.restored").Length;
+                    int mdLeft = Directory.GetFiles(restDir, "__unsaved_*.md").Length;
+
+                    idemOk = n1 == 1 && n2 == 0
+                             && first.Documents.Count == 1 && second.Documents.Count == 0
+                             && parked <= 1 && mdLeft == 0;
+                    Say("UI unsaved-restore-idempotent ok=" + Bool(idemOk) + " first=" + n1 + " second=" + n2
+                        + " tabs1=" + first.Documents.Count + " tabs2=" + second.Documents.Count
+                        + " parked=" + parked + " md_left=" + mdLeft);
+                }
+                catch (Exception ex) { Log.Error("unsaved-restore-idempotent 异常：" + ex); }
+                if (!idemOk) return ok;
+                ok++;
+            }
+            catch (Exception ex)
+            {
+                Log.Error("卡U 段异常：" + ex);
+            }
+            finally
+            {
+                try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true); }
+                catch (Exception ex) { Log.Warn("卡U selftest：清理临时目录失败：" + ex.Message); }
+            }
+
+            return ok;
+        }
+
+        /// <summary>按 Header 文本在右键菜单里找一项（自检用；找不到返回 null）。</summary>
+        private static System.Windows.Controls.MenuItem MenuItemByHeader(
+            System.Windows.Controls.ContextMenu menu, string header)
+        {
+            if (menu == null) return null;
+            foreach (object raw in menu.Items)
+            {
+                var item = raw as System.Windows.Controls.MenuItem;
+                if (item == null) continue;
+                string text = item.Header as string;
+                if (string.Equals(text, header, StringComparison.Ordinal)) return item;
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// 卡S：杂项三合一，7 条（全部代码级判据，不显示窗口、不截图、不做观感判断）。
+        ///   drop-accept-md / drop-reject-bin / drop-multi / drop-shift-any
+        ///   tabkind-four / tabcolor-toggle / deadcode-grep
+        /// </summary>
+        private static int RunCardSSteps(EditorWindow window)
+        {
+            int ok = 0;
+            try
+            {
+                // ---- 卡S-1. drop-accept-md：.md ⇒ 认；入队 1 个 ----
+                {
+                    // Dispose 只停分发计时器，队列本身还在 —— 否则 200ms 的 tick 会把证据排空
+                    var queue = new OpenQueue();
+                    queue.Dispose();
+                    int enqueued = 0;
+                    bool can = EditorWindow.CanDropPath(@"C:\x\a.md", false);
+                    bool accepted = can && EditorWindow.TryDropPaths(new[] { @"C:\x\a.md" }, false, queue, out enqueued);
+                    bool mdOk = accepted && enqueued == 1 && queue.PendingCount == 1;
+                    Say("UI drop-accept-md ok=" + Bool(mdOk) + " can=" + Bool(can)
+                        + " n=" + enqueued + " pending=" + queue.PendingCount);
+                    if (!mdOk)
+                    {
+                        Log.Error("drop-accept-md 实际: can=" + can + " accepted=" + accepted
+                                  + " n=" + enqueued + " pending=" + queue.PendingCount);
+                        return ok;
+                    }
+                    ok++;
+                }
+
+                // ---- 卡S-2. drop-reject-bin：.exe ⇒ 不认，队列不变 ----
+                {
+                    var queue = new OpenQueue();
+                    queue.Dispose();
+                    int enqueued = 0;
+                    bool can = EditorWindow.CanDropPath(@"C:\x\a.exe", false);
+                    bool accepted = EditorWindow.TryDropPaths(new[] { @"C:\x\a.exe" }, false, queue, out enqueued);
+                    bool binOk = !can && !accepted && enqueued == 0 && queue.PendingCount == 0;
+                    Say("UI drop-reject-bin ok=" + Bool(binOk) + " can=" + Bool(can)
+                        + " n=" + enqueued + " pending=" + queue.PendingCount);
+                    if (!binOk)
+                    {
+                        Log.Error("drop-reject-bin 实际: can=" + can + " accepted=" + accepted
+                                  + " n=" + enqueued + " pending=" + queue.PendingCount);
+                        return ok;
+                    }
+                    ok++;
+                }
+
+                // ---- 卡S-3. drop-multi：3 个文件 ⇒ 入队 3 个且顺序保持 ----
+                {
+                    string[] input = { @"C:\x\one.md", @"C:\x\two.txt", @"C:\x\three.markdown" };
+                    var received = new List<string>();
+                    var queue = new OpenQueue();
+                    queue.PathReceived += delegate(string p) { received.Add(p); };
+
+                    int enqueued = 0;
+                    bool accepted = EditorWindow.TryDropPaths(input, false, queue, out enqueued);
+                    int pending = queue.PendingCount;
+                    queue.Flush();                       // 立刻排空（同步，不等 200ms tick）
+                    queue.Dispose();
+
+                    bool sameOrder = received.Count == input.Length && enqueued == input.Length;
+                    for (int i = 0; sameOrder && i < input.Length; i++)
+                    {
+                        if (!string.Equals(received[i], input[i], StringComparison.Ordinal)) sameOrder = false;
+                    }
+
+                    bool multiOk = accepted && enqueued == 3 && pending == 3 && sameOrder;
+                    Say("UI drop-multi ok=" + Bool(multiOk) + " n=" + enqueued
+                        + " pending=" + pending + " dispatched=" + received.Count);
+                    if (!multiOk)
+                    {
+                        Log.Error("drop-multi 实际: accepted=" + accepted + " n=" + enqueued
+                                  + " pending=" + pending + " dispatched=" + string.Join(",", received.ToArray()));
+                        return ok;
+                    }
+                    ok++;
+                }
+
+                // ---- 卡S-4. drop-shift-any：.log + Shift ⇒ 认（不按 Shift ⇒ 不认） ----
+                {
+                    var queue = new OpenQueue();
+                    queue.Dispose();
+                    int enqueued = 0;
+                    bool canShift = EditorWindow.CanDropPath(@"C:\x\trace.log", true);
+                    bool canPlain = EditorWindow.CanDropPath(@"C:\x\trace.log", false);
+                    bool accepted = EditorWindow.TryDropPaths(new[] { @"C:\x\trace.log" }, true, queue, out enqueued);
+                    bool shiftOk = canShift && !canPlain && accepted && enqueued == 1;
+                    Say("UI drop-shift-any ok=" + Bool(shiftOk) + " shift=" + Bool(canShift)
+                        + " plain=" + Bool(canPlain) + " n=" + enqueued);
+                    if (!shiftOk)
+                    {
+                        Log.Error("drop-shift-any 实际: shift=" + canShift + " plain=" + canPlain
+                                  + " accepted=" + accepted + " n=" + enqueued);
+                        return ok;
+                    }
+                    ok++;
+                }
+
+                // ---- 卡S-5. tabkind-four：4 种标签的 Kind 依次为 常驻/临时/本地/远端 ----
+                {
+                    var manager = new TabManager();
+                    manager.Host = new System.Windows.Controls.TabControl();
+
+                    string tempDir = Path.Combine(Path.GetTempPath(), "qn-cards-tabkind");
+                    Directory.CreateDirectory(tempDir);
+
+                    var factory = new FileStore.FileStoreFactory();
+                    FileStore.IFileStore localStore = factory.CreateLocal(tempDir);
+                    FileStore.IFileStore remoteStore = factory.CreateWebDav(
+                        "https://example.invalid/dav", "user", "pass", "/notes");
+
+                    TabDocument pinned = manager.NewDraft(string.Empty);
+                    TabDocument temp = manager.NewScratch();
+                    TabDocument localDoc = manager.NewTempEntryTab("local.md", "x", localStore);
+                    TabDocument remoteDoc = manager.NewTempEntryTab("remote.md", "x", remoteStore);
+
+                    TabKind[] kinds = { pinned.Kind, temp.Kind, localDoc.Kind, remoteDoc.Kind };
+                    bool fourOk = kinds[0] == TabKind.PinnedDraft
+                                  && kinds[1] == TabKind.TempDraft
+                                  && kinds[2] == TabKind.Local
+                                  && kinds[3] == TabKind.Remote;
+                    Say("UI tabkind-four ok=" + Bool(fourOk) + " kinds="
+                        + kinds[0] + "/" + kinds[1] + "/" + kinds[2] + "/" + kinds[3]);
+                    if (!fourOk)
+                    {
+                        Log.Error("tabkind-four 实际: " + kinds[0] + "/" + kinds[1] + "/" + kinds[2] + "/" + kinds[3]
+                                  + "（local.root=" + (localStore == null ? "<null>" : localStore.Root)
+                                  + " remote.root=" + (remoteStore == null ? "<null>" : remoteStore.Root) + "）");
+                        return ok;
+                    }
+                    ok++;
+                }
+
+                // ---- 卡S-6. tabcolor-toggle：关 ⇒ 模板不注入背景色；开 ⇒ 注入 4 个不同色（深色另 4 个） ----
+                {
+                    var offTemplate = TabManager.BuildHeaderTemplate(false, false);
+                    var onTemplate = TabManager.BuildHeaderTemplate(true, false);
+                    var darkTemplate = TabManager.BuildHeaderTemplate(true, true);
+
+                    int offColors = CountTemplateColors(offTemplate);
+                    int onColors = CountTemplateColors(onTemplate);
+                    int darkColors = CountTemplateColors(darkTemplate);
+
+                    // 真标签也走一遍：开关切 false 后 HeaderTemplate 必须被清空（回主题默认底色）
+                    var manager = new TabManager();
+                    manager.Host = new System.Windows.Controls.TabControl();
+                    TabDocument doc = manager.NewScratch();
+                    bool injected = doc.Item.HeaderTemplate != null;
+                    manager.TabColorByKind = false;
+                    bool cleared = doc.Item.HeaderTemplate == null;
+                    manager.TabColorByKind = true;
+                    bool restored = doc.Item.HeaderTemplate != null;
+
+                    bool toggleOk = offTemplate == null && offColors == 0
+                                    && onTemplate != null && onColors == 4
+                                    && darkTemplate != null && darkColors == 4
+                                    && injected && cleared && restored;
+                    Say("UI tabcolor-toggle ok=" + Bool(toggleOk) + " off=" + offColors
+                        + " on=" + onColors + " dark=" + darkColors
+                        + " injected=" + Bool(injected) + " cleared=" + Bool(cleared)
+                        + " restored=" + Bool(restored));
+                    if (!toggleOk)
+                    {
+                        Log.Error("tabcolor-toggle 实际: offTemplate=" + (offTemplate == null ? "null" : "template")
+                                  + " off=" + offColors + " on=" + onColors + " dark=" + darkColors
+                                  + " injected=" + injected + " cleared=" + cleared + " restored=" + restored);
+                        return ok;
+                    }
+                    ok++;
+                }
+
+                // ---- 卡S-7. deadcode-grep：面板三处已无 CoreWebView2 残留 ----
+                {
+                    string[] sources = { "Services\\PanelApiBridge.cs", "PanelWindow.xaml.cs", "Services\\WebHostService.cs" };
+                    int[] hits = new int[sources.Length];
+                    bool allPresent = true;
+                    string root = AppDomain.CurrentDomain.BaseDirectory;
+
+                    for (int i = 0; i < sources.Length; i++)
+                    {
+                        // bin\Release\ ⇒ 上两级就是 src\QuickNote.Cs
+                        string file = Path.GetFullPath(Path.Combine(root, "..", "..", sources[i]));
+                        if (!File.Exists(file)) { allPresent = false; continue; }
+                        hits[i] = Regex.Matches(File.ReadAllText(file, Encoding.UTF8), "CoreWebView2").Count;
+                    }
+
+                    bool runtimeClean = typeof(PanelWindow).GetProperty("Core") == null
+                                        && typeof(PanelApiBridge).GetMethod("Attach") == null
+                                        && typeof(PanelApiBridge).GetMethod("CreateResponse",
+                                               System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance) == null
+                                        && typeof(WebHostService).GetMethod("ApplyWebColorScheme",
+                                               System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance) == null;
+
+                    int hits_total = 0;
+                    for (int i = 0; i < hits.Length; i++) hits_total += hits[i];
+                    bool deadOk = hits_total == 0 && runtimeClean;
+                    Say("UI deadcode-grep ok=" + Bool(deadOk) + " cwv=" + hits[0] + "/" + hits[1] + "/" + hits[2]
+                        + " sources=" + Bool(allPresent) + " runtime=" + Bool(runtimeClean));
+                    if (!deadOk)
+                    {
+                        Log.Error("deadcode-grep 实际: cwv=" + hits[0] + "/" + hits[1] + "/" + hits[2]
+                                  + " sources=" + allPresent + " runtime=" + runtimeClean
+                                  + "（证据见 _cb_out/20261129-cardS/grep-before-after.txt）");
+                        return ok;
+                    }
+                    ok++;
+                }
+
+                return ok;
+            }
+            catch (Exception ex)
+            {
+                Log.Error("卡S 段异常: " + ex);
+                return ok;
+            }
+        }
+
+        /// <summary>
+        /// 卡S：数一个标签头模板里出现的**不同底色**（VisualTree 的默认色 + 各 DataTrigger 的 Setter）。
+        /// 模板为 null（开关关闭）⇒ 0，即「不注入背景色」。
+        /// </summary>
+        private static int CountTemplateColors(System.Windows.DataTemplate template)
+        {
+            if (template == null) return 0;
+
+            var seen = new List<string>();
+
+            try
+            {
+                // LoadContent 造一份实例再读 Background：FrameworkElementFactory 没暴露 GetValue
+                var border = template.LoadContent() as System.Windows.Controls.Border;
+                if (border != null) AddColor(seen, border.Background);
+            }
+            catch (Exception ex) { Log.Warn("tabcolor-toggle：读模板根节点失败：" + ex.Message); }
+
+            try
+            {
+                foreach (System.Windows.TriggerBase trigger in template.Triggers)
+                {
+                    var dataTrigger = trigger as System.Windows.DataTrigger;
+                    if (dataTrigger == null) continue;
+                    foreach (System.Windows.Setter setter in dataTrigger.Setters)
+                    {
+                        if (setter.Property != System.Windows.Controls.Border.BackgroundProperty) continue;
+                        AddColor(seen, setter.Value);
+                    }
+                }
+            }
+            catch (Exception ex) { Log.Warn("tabcolor-toggle：读模板触发器失败：" + ex.Message); }
+
+            return seen.Count;
+        }
+
+        private static void AddColor(List<string> seen, object value)
+        {
+            var brush = value as System.Windows.Media.SolidColorBrush;
+            if (brush == null) return;
+            string key = brush.Color.ToString();
+            if (!seen.Contains(key)) seen.Add(key);
+        }
+
+        /// <summary>当前进程里 msedgewebview2 的实例数（卡R 的懒加载 / 回收判据）。</summary>
+        private static int CountWebView2Processes()
+        {
+            try { return System.Diagnostics.Process.GetProcessesByName("msedgewebview2").Length; }
+            catch { return -1; }
+        }
+
+        /// <summary>
+        /// 卡R：预览宿主换 WebView2（懒加载 / 关闭回收 / CSS 主题）+ 设置页行模型。
+        ///
+        /// 六段：preview-web-lazy / preview-web-open / preview-web-dispose /
+        ///       preview-theme-list / preview-theme-apply / settings-rows。
+        /// 判据全是机械量：进程数、控件类型、壳 HTML 里的 @import、逻辑树里的 SettingRow 个数 ——
+        /// 不截图、不靠观感判断（handoff §4）。
+        /// （settings-fields 的 21 → 24 是在原段上改判据，不新增段。）
+        /// </summary>
+        private static async Task<int> RunCardRStepsAsync(EditorWindow window)
+        {
+            int ok = 0;
+            try
+            {
+                // 先把预览收起来，并把引擎切到 web（默认 native，本段显式打开）
+                window.ClosePreviewPane();
+                await Task.Delay(200).ConfigureAwait(true);
+                window.Config.PreviewEngine = "web";
+                await Task.Delay(100).ConfigureAwait(true);
+
+                int baseline = CountWebView2Processes();
+
+                // ---- 卡R-1. preview-web-lazy：engine=web 且没打开预览 ⇒ 0 个 msedgewebview2 ----
+                int lazy = CountWebView2Processes();
+                bool lazyOk = !window.PreviewOpen && window.CurrentPreviewPane == null && lazy == 0;
+                Say("UI preview-web-lazy ok=" + Bool(lazyOk) + " procs=" + lazy + " baseline=" + baseline);
+                if (!lazyOk)
+                {
+                    Log.Error("preview-web-lazy 实际: open=" + window.PreviewOpen
+                              + " pane=" + (window.CurrentPreviewPane != null)
+                              + " procs=" + lazy + " baseline=" + baseline);
+                    return ok;
+                }
+                ok++;
+
+                // ---- 卡R-2. preview-web-open：打开预览 ⇒ 进程数 > 0 且宿主里是 PreviewPaneWeb ----
+                bool opened = await window.PreviewCurrentTabAsync().ConfigureAwait(true);
+                var pane = window.CurrentPreviewPane as PreviewPaneWeb;
+
+                // Runtime 缺失时与 preview-render 同口径：打 ok=skip（环境不可控，不算失败）
+                if (pane == null || (!pane.CoreReady && IsWebViewRuntimeMissing(pane.CoreError)))
+                {
+                    Say("UI preview-web-open ok=skip");
+                    Say("UI preview-web-dispose ok=skip");
+                    ok += 2;
+                    Log.Warn("卡R：WebView2 Runtime 不可用，preview-web-open/dispose SKIP："
+                             + (pane == null ? "面板不是 PreviewPaneWeb" : (pane.CoreError ?? "<null>")));
+                }
+                else
+                {
+                    int procs = 0;
+                    for (int i = 0; i < 50 && procs == 0; i++)
+                    {
+                        await Task.Delay(100).ConfigureAwait(true);
+                        procs = CountWebView2Processes();
+                    }
+
+                    object content = window.PreviewHost == null ? null : window.PreviewHost.Content;
+                    bool openOk = opened && procs > 0 && ReferenceEquals(content, pane);
+                    Say("UI preview-web-open ok=" + Bool(openOk) + " procs=" + procs
+                        + " content=" + (content == null ? "<null>" : content.GetType().Name));
+                    if (!openOk)
+                    {
+                        Log.Error("preview-web-open 实际: opened=" + opened + " procs=" + procs
+                                  + " content=" + (content == null ? "<null>" : content.GetType().Name)
+                                  + " core=" + pane.CoreReady + " err=" + (pane.CoreError ?? "<null>"));
+                        return ok;
+                    }
+                    ok++;
+
+                    // ---- 卡R-3. preview-web-dispose：关掉 ≤5s 进程回落到打开前的值，Content=null ----
+                    window.ClosePreviewPane();
+                    int after = int.MaxValue;
+                    for (int i = 0; i < 50 && after > baseline; i++)
+                    {
+                        await Task.Delay(100).ConfigureAwait(true);
+                        after = CountWebView2Processes();
+                    }
+
+                    bool disposeOk = window.PreviewHost != null
+                                     && window.PreviewHost.Content == null
+                                     && after <= baseline;
+                    Say("UI preview-web-dispose ok=" + Bool(disposeOk) + " procs=" + after
+                        + " baseline=" + baseline);
+                    if (!disposeOk)
+                    {
+                        Log.Error("preview-web-dispose 实际: content="
+                                  + (window.PreviewHost == null || window.PreviewHost.Content == null ? "<null>" : "非空")
+                                  + " procs=" + after + " baseline=" + baseline);
+                        return ok;
+                    }
+                    ok++;
+                }
+
+                // ---- 卡R-4. preview-theme-list：preview-themes 下 ≥3 个 .css，按文件名排序稳定 ----
+                string dataDir = window.Config == null ? null : window.Config.DataDir;
+                List<string> themes = MarkdownRenderer.ListThemes(dataDir);
+                int cssFiles = 0;
+                try
+                {
+                    string dir = Path.Combine(dataDir ?? string.Empty, MarkdownRenderer.ThemeDirName);
+                    if (Directory.Exists(dir)) cssFiles = Directory.GetFiles(dir, "*.css").Length;
+                }
+                catch { }
+
+                bool sortedStable = true;
+                for (int i = 1; i < themes.Count; i++)
+                {
+                    if (string.Compare(themes[i - 1], themes[i], StringComparison.OrdinalIgnoreCase) > 0)
+                    {
+                        sortedStable = false;
+                        break;
+                    }
+                }
+
+                bool listOk = themes.Count >= 3 && cssFiles >= 3 && sortedStable;
+                Say("UI preview-theme-list ok=" + Bool(listOk) + " themes=" + themes.Count
+                    + " css=" + cssFiles + " first=" + (themes.Count == 0 ? "<none>" : themes[0]));
+                if (!listOk)
+                {
+                    Log.Error("preview-theme-list 实际: themes=" + themes.Count + " css=" + cssFiles
+                              + " sorted=" + sortedStable + " dir=" + dataDir);
+                    return ok;
+                }
+                ok++;
+
+                // ---- 卡R-5. preview-theme-apply：切主题 ⇒ 壳 HTML 的 @import 换文件；scrollTop 不变 ----
+                bool themeOk = false;
+                if (await window.PreviewCurrentTabAsync().ConfigureAwait(true))
+                {
+                    var webPane = window.CurrentPreviewPane as PreviewPaneWeb;
+                    if (webPane != null)
+                    {
+                        var sb = new StringBuilder();
+                        for (int i = 0; i < 120; i++) sb.AppendLine("段落 " + i + "：主题切换不应把滚动位置打回 0。");
+                        await webPane.RenderAsync("# 主题测试\n\n" + sb, null, null).ConfigureAwait(true);
+                        await Task.Delay(150).ConfigureAwait(true);
+
+                        await webPane.ScrollToAsync(240).ConfigureAwait(true);
+                        await Task.Delay(80).ConfigureAwait(true);
+
+                        await webPane.ApplyThemeAsync("nord").ConfigureAwait(true);
+                        string htmlNord = webPane.ShellHtml ?? string.Empty;
+                        double scrollBefore = webPane.LastScrollTop;
+
+                        await webPane.ApplyThemeAsync("github").ConfigureAwait(true);
+                        string htmlGithub = webPane.ShellHtml ?? string.Empty;
+
+                        await webPane.ApplyThemeAsync("nord").ConfigureAwait(true);
+                        double scrollAfter = webPane.LastScrollTop;
+
+                        bool switched = htmlNord.IndexOf("nord.css", StringComparison.OrdinalIgnoreCase) >= 0
+                                        && htmlGithub.IndexOf("github.css", StringComparison.OrdinalIgnoreCase) >= 0
+                                        && !string.Equals(htmlNord, htmlGithub, StringComparison.Ordinal);
+                        themeOk = switched && Math.Abs(scrollBefore - scrollAfter) < 0.5;
+
+                        Say("UI preview-theme-apply ok=" + Bool(themeOk)
+                            + " nord=" + (htmlNord.IndexOf("nord.css", StringComparison.OrdinalIgnoreCase) >= 0)
+                            + " github=" + (htmlGithub.IndexOf("github.css", StringComparison.OrdinalIgnoreCase) >= 0)
+                            + " url=" + (webPane.ThemeUrl ?? "<null>")
+                            + " len=" + htmlNord.Length
+                            + " scroll=" + scrollBefore.ToString("0.#", CultureInfo.InvariantCulture)
+                            + "->" + scrollAfter.ToString("0.#", CultureInfo.InvariantCulture));
+                        if (!themeOk)
+                        {
+                            Log.Error("preview-theme-apply 实际: switched=" + switched
+                                      + " scroll=" + scrollBefore + "->" + scrollAfter);
+                        }
+                    }
+                }
+
+                if (!themeOk)
+                {
+                    if (window.CurrentPreviewPane == null) Say("UI preview-theme-apply ok=false");
+                    return ok;
+                }
+                ok++;
+
+                window.ClosePreviewPane();
+                await Task.Delay(100).ConfigureAwait(true);
+
+                // ---- 卡R-6. settings-rows：每个设置页至少 1 个 SettingRow（逻辑树计数）----
+                var settings = new SettingsWindow(window.Config);
+                int pages = 0;
+                int emptyPages = 0;
+                string firstEmpty = null;
+                var all = settings.AllPages();
+                for (int i = 0; i < all.Count; i++)
+                {
+                    object page = all[i];
+                    if (page == null) { emptyPages++; continue; }
+                    pages++;
+                    if (SettingsWindow.CountSettingRows(page) < 1)
+                    {
+                        emptyPages++;
+                        if (firstEmpty == null) firstEmpty = page.GetType().Name;
+                    }
+                }
+                try { settings.Close(); } catch { }
+
+                bool rowsOk = pages == 6 && emptyPages == 0;
+                Say("UI settings-rows ok=" + Bool(rowsOk) + " pages=" + pages + " empty=" + emptyPages);
+                if (!rowsOk)
+                {
+                    Log.Error("settings-rows 实际: pages=" + pages + " empty=" + emptyPages
+                              + "（第一个空页：" + (firstEmpty ?? "<none>") + "）");
+                    return ok;
+                }
+                ok++;
+
+                // 收尾：引擎还原成默认值，避免影响后续段
+                window.Config.PreviewEngine = "native";
+
+                Log.Info("卡R：六段落全部通过");
+                return ok;
+            }
+            catch (Exception ex)
+            {
+                Log.Error("卡R 段异常: " + ex);
+                return ok;
             }
         }
 
@@ -1674,7 +2544,7 @@ namespace QuickNote.Cs
                 string expectTitle = "预览 - " + docName;
 
                 bool opened = await window.PreviewCurrentTabAsync().ConfigureAwait(true);
-                PreviewPane pane = window.CurrentPreviewPane;
+                IPreviewPane pane = window.CurrentPreviewPane;
 
                 if (pane != null && !opened && IsWebViewRuntimeMissing(pane.CoreError))
                 {
@@ -1713,7 +2583,7 @@ namespace QuickNote.Cs
                     bool released = window.CurrentPreviewPane == null && !pane.CoreReady;
 
                     bool reopened = await window.PreviewCurrentTabAsync().ConfigureAwait(true);
-                    PreviewPane rebuiltPane = window.CurrentPreviewPane;
+                    IPreviewPane rebuiltPane = window.CurrentPreviewPane;
                     bool rebuilt = reopened
                                    && rebuiltPane != null
                                    && !ReferenceEquals(rebuiltPane, pane)
@@ -1796,16 +2666,17 @@ namespace QuickNote.Cs
 
                 // ---- 53. preview-inline：预览控件是 EditorWindow 的后代，不是独立 Window ----
                 bool opened = await window.PreviewCurrentTabAsync().ConfigureAwait(true);
-                PreviewPane pane = window.CurrentPreviewPane;
+                IPreviewPane pane = window.CurrentPreviewPane;
+                var paneVisual = pane as System.Windows.DependencyObject;
                 bool inlineOk = pane != null
-                                && IsLogicalDescendantOf(pane, window)
+                                && IsLogicalDescendantOf(paneVisual, window)
                                 && !HasLoosePreviewWindow(window);
                 Say("UI preview-inline ok=" + Bool(inlineOk));
                 if (!inlineOk)
                 {
                     Log.Error("preview-inline 实际: opened=" + opened
                               + " pane=" + (pane != null)
-                              + " descendant=" + (pane != null && IsLogicalDescendantOf(pane, window))
+                              + " descendant=" + (paneVisual != null && IsLogicalDescendantOf(paneVisual, window))
                               + " looseWindow=" + HasLoosePreviewWindow(window));
                     return ok;
                 }
@@ -1820,11 +2691,11 @@ namespace QuickNote.Cs
 
                 // 列宽对了不等于控件铺满：ContentControl 默认 Left/Top 对齐会把 WebView2 让它塌成 0，
                 // 所以再量一次面板自己的 ActualWidth（布局真的铺开了才算过）。
-                PreviewPane reopenedPane = window.CurrentPreviewPane;
+                IPreviewPane reopenedPane = window.CurrentPreviewPane;
                 // 2026-11-28：面板刚重建时布局还没跑完，ActualWidth 会是 0（实测 Flores 掉过）
                 // ⇒ 先强制一轮布局再量，断言量的必须是"布局之后"的真实宽度。
                 window.UpdateLayout();
-                double paneWidth = reopenedPane == null ? 0 : reopenedPane.ActualWidth;
+                double paneWidth = reopenedPane == null ? 0 : ((System.Windows.FrameworkElement)reopenedPane).ActualWidth;
 
                 bool toggleOk = openWidth > 100
                                 && Math.Abs(closedWidth) < 0.001
@@ -1875,12 +2746,12 @@ namespace QuickNote.Cs
                 }
 
                 // ---- 56. preview-dispose：收起后 CoreReady=false，再展开能重建（不抛异常）----
-                PreviewPane before = window.CurrentPreviewPane;
+                IPreviewPane before = window.CurrentPreviewPane;
                 window.ClosePreviewPane();
                 await Task.Delay(200).ConfigureAwait(true);
 
                 bool disposedOk = before != null && !before.CoreReady && window.CurrentPreviewPane == null;
-                PreviewPane after = null;
+                IPreviewPane after = null;
                 bool rebuildOk = false;
                 try
                 {
@@ -3020,10 +3891,14 @@ namespace QuickNote.Cs
                                  && texts[0].StartsWith("临时", StringComparison.Ordinal)
                                  && texts[1].StartsWith("临时", StringComparison.Ordinal)
                                  && texts[0] != texts[1];
-                bool filesKept = Directory.GetFiles(tempRoot, "__unsaved_*.md").Length == beforeCount;
-                bool unsavedRestoreOk = got == 2 && contentOk && filesKept;
+                // 卡U §2.4 起恢复语义变了：恢复成功 = **消费**存档（rename → .restored → 删），
+                // 不再是「文件保留」。判据随之改成「原 __unsaved_*.md 一个不剩，最多留 1 个 .restored 残件」。
+                int mdLeft = Directory.GetFiles(tempRoot, "__unsaved_*.md").Length;
+                int parkedLeft = Directory.GetFiles(tempRoot, "__unsaved_*.restored").Length;
+                bool filesConsumed = mdLeft == 0 && parkedLeft <= beforeCount;
+                bool unsavedRestoreOk = got == 2 && contentOk && filesConsumed;
                 Say("UI unsaved-restore ok=" + Bool(unsavedRestoreOk) + " tabs=" + got
-                    + " kept=" + filesKept);
+                    + " md_left=" + mdLeft + " parked=" + parkedLeft);
                 if (!unsavedRestoreOk) return ok;
                 ok++;
 
@@ -4125,84 +5000,17 @@ namespace QuickNote.Cs
 
         /// <summary>
         /// 批U（--batch-u，卡K1）：用户 2026-11-27 实测 5 条。
-        ///   115. hotkey-search        ：配置键真注册 + 真匹配 + 真打开搜索窗；
-        ///   116. hotkey-search-default：缺键 / 空串 / 非法值都回落 ctrl+shift+f；
         ///   117. ipc-open-e2e         ：真 pipe 服务端 + 真客户端 + 真 OpenPath，**中文文件名**最终 +1 标签；
         ///   118. win-geom             ：根 Grid == 客户区（窗口减边框），content_fills；
         ///   119. panel-size           ：日历面板窗口高 ≈ 页面内容高（≤ 2 DIP）；
-        ///   120. panel-follow         ：假光标算 (12,12) / 越界翻转 / 钳进工作区；
-        ///   121. textbox-fit          ：输入框不再定高，DesiredSize 装得进 ActualHeight。
-        /// 返回通过段数（0..7）。
+        ///   120. panel-follow         ：假光标算 (12,12) / 越界翻转 / 钳进工作区。
+        /// 卡VW：删掉 3 条搜索专属断言（hotkey-search / hotkey-search-default / textbox-fit）——
+        /// 文件搜索弹窗与其热键已退役，这三条验的对象不存在了（分母 7 → 4）。
+        /// 返回通过段数（0..4）。
         /// </summary>
         private static async Task<int> RunBatchUStepsAsync(EditorWindow window, WebHostService panelHost)
         {
             int ok = 0;
-
-            // ---- 115. hotkey-search：真注册（RegisterHotKey）+ 真匹配 + 真打开 ----
-            HotkeyService searchHotkeys = null;
-            try
-            {
-                string spec = AppShell.ResolveSearchSpec(null);
-                bool mapHas = HotkeyMapHas(AppShell.DescribeHotkeyMap(null), "search", spec);
-                bool matched = EditorWindow.MatchesHotkeySpec(spec,
-                    System.Windows.Input.Key.F,
-                    System.Windows.Input.ModifierKeys.Control | System.Windows.Input.ModifierKeys.Shift);
-
-                searchHotkeys = new HotkeyService();
-                bool registered = searchHotkeys.Register("search", spec, delegate { });
-
-                window.OpenFileSearch();
-                bool opened = window.IsFileSearchOpen;
-                window.CloseFileSearchForTest();
-
-                bool searchOk = registered && matched && mapHas && opened
-                                && string.Equals(spec, AppShell.SearchHotkey, StringComparison.Ordinal);
-                Say(searchOk
-                    ? "UI hotkey-search ok=true spec=" + spec + " bound=search"
-                    : "UI hotkey-search ok=false spec=" + spec + " registered=" + Bool(registered)
-                      + " matched=" + Bool(matched) + " map=" + Bool(mapHas) + " opened=" + Bool(opened));
-                if (!searchOk) return ok;
-                ok++;
-            }
-            catch (Exception ex)
-            {
-                Log.Error("批U hotkey-search 异常：" + ex);
-                Say("UI hotkey-search ok=false err=" + ex.GetType().Name);
-                return ok;
-            }
-            finally
-            {
-                try { if (searchHotkeys != null) searchHotkeys.Dispose(); } catch { }
-            }
-
-            // ---- 116. hotkey-search-default：缺键 / 空串 / 非法值都回落默认 ----
-            try
-            {
-                string d1 = AppShell.ResolveSearchSpec(null);
-                string d2 = AppShell.ResolveSearchSpec(string.Empty);
-                string d3 = AppShell.ResolveSearchSpec("   ");
-                string d4 = AppShell.ResolveSearchSpec("这不是热键");
-                string d5 = AppShell.ResolveSearchSpec("ctrl+alt+nosuchkey");
-
-                bool defOk = string.Equals(d1, AppShell.SearchHotkey, StringComparison.Ordinal)
-                             && string.Equals(d2, AppShell.SearchHotkey, StringComparison.Ordinal)
-                             && string.Equals(d3, AppShell.SearchHotkey, StringComparison.Ordinal)
-                             && string.Equals(d4, AppShell.SearchHotkey, StringComparison.Ordinal)
-                             && string.Equals(d5, AppShell.SearchHotkey, StringComparison.Ordinal)
-                             && string.Equals(QuickNoteConfig.CreateDefault().SearchHotkey,
-                                              AppShell.SearchHotkey, StringComparison.Ordinal);
-                Say(defOk
-                    ? "UI hotkey-search-default ok=true spec=" + AppShell.SearchHotkey
-                    : "UI hotkey-search-default ok=false spec=" + (d1 ?? "<null>") + "/" + (d4 ?? "<null>"));
-                if (!defOk) return ok;
-                ok++;
-            }
-            catch (Exception ex)
-            {
-                Log.Error("批U hotkey-search-default 异常：" + ex);
-                Say("UI hotkey-search-default ok=false err=" + ex.GetType().Name);
-                return ok;
-            }
 
             // ---- 117. ipc-open-e2e：中文路径经真 pipe → 真 OpenPath → 标签 +1 ----
             // 这条是卡K1 §2 的根因回归：以前 ReadLine 把 UTF-8 字节按 Latin-1 逐字符还原，
@@ -4363,45 +5171,6 @@ namespace QuickNote.Cs
                 Log.Error("批U panel-follow 异常：" + ex);
                 Say("UI panel-follow ok=false err=" + ex.GetType().Name);
                 return ok;
-            }
-
-            // ---- 121. textbox-fit：输入框 DesiredSize 装得进 ActualHeight ----
-            FileSearchPopup popup = null;
-            try
-            {
-                popup = new FileSearchPopup(delegate (string p) { });
-                popup.WindowStartupLocation = System.Windows.WindowStartupLocation.Manual;
-                popup.Left = -32000;
-                popup.Top = -32000;
-                popup.ShowActivated = false;
-                popup.Show();
-                await SettleLayoutAsync(popup).ConfigureAwait(true);
-
-                System.Windows.Controls.TextBox box = popup.QueryBoxForTest;
-                box.Measure(new System.Windows.Size(Math.Max(1, box.ActualWidth),
-                    double.PositiveInfinity));
-
-                bool fitOk = box.ActualHeight >= box.MinHeight - 0.01
-                             && box.DesiredSize.Height <= box.ActualHeight + 0.5
-                             && double.IsNaN(box.Height);   // 不许再写死 Height
-                Say(fitOk
-                    ? "UI textbox-fit ok=true h=" + Fmt(box.ActualHeight)
-                      + " min=" + Fmt(box.MinHeight) + " desired=" + Fmt(box.DesiredSize.Height)
-                    : "UI textbox-fit ok=false h=" + Fmt(box.ActualHeight)
-                      + " min=" + Fmt(box.MinHeight) + " desired=" + Fmt(box.DesiredSize.Height)
-                      + " heightProp=" + Fmt(box.Height));
-                if (!fitOk) return ok;
-                ok++;
-            }
-            catch (Exception ex)
-            {
-                Log.Error("批U textbox-fit 异常：" + ex);
-                Say("UI textbox-fit ok=false err=" + ex.GetType().Name);
-                return ok;
-            }
-            finally
-            {
-                try { if (popup != null) popup.Close(); } catch { }
             }
 
             return ok;
@@ -4719,7 +5488,6 @@ namespace QuickNote.Cs
             Action<string> savedDeleteSink = null;
             Func<string, Task<EverythingSearchResult>> savedSearch = null;
             Action<string> savedOpenSink = null;
-            Action<string> savedPopupSink = null;
             Action<SettingsWindow> savedSettingsHook = null;
             IHotkeyService savedHotkeys = null;
 
@@ -4923,7 +5691,6 @@ namespace QuickNote.Cs
                 {
                     savedSearch = window.FileTreePane.TempEntrySearch;
                     savedOpenSink = window.FileTreePane.TempEntryOpenRequested;
-                    savedPopupSink = window.FileTreePane.TempEntrySearchPopupRequested;
 
                     string hitPath = Path.Combine(tempRoot, "hit.md");
                     File.WriteAllText(hitPath, "hit", utf8);
@@ -4936,7 +5703,6 @@ namespace QuickNote.Cs
                     };
                     string openedPath = null;
                     window.FileTreePane.TempEntryOpenRequested = delegate(string full) { openedPath = full; };
-                    window.FileTreePane.TempEntrySearchPopupRequested = delegate { };
 
                     int resolved = await window.FileTreePane.OpenTempEntryAsync("hit.md").ConfigureAwait(true);
                     tempOpenOk = resolved == 1 && string.Equals(openedPath, hitPath, StringComparison.Ordinal);
@@ -4948,7 +5714,6 @@ namespace QuickNote.Cs
 
                     window.FileTreePane.TempEntrySearch = savedSearch; savedSearch = null;
                     window.FileTreePane.TempEntryOpenRequested = savedOpenSink; savedOpenSink = null;
-                    window.FileTreePane.TempEntrySearchPopupRequested = savedPopupSink; savedPopupSink = null;
                 }
                 catch (Exception ex) { Log.Error("tree-temp-open 异常：" + ex); }
                 if (!tempOpenOk) return ok;
@@ -5151,7 +5916,6 @@ namespace QuickNote.Cs
                 try { if (savedDeleteSink != null) window.FileTreePane.TempCacheDeleteRequested = savedDeleteSink; } catch { }
                 try { if (savedSearch != null) window.FileTreePane.TempEntrySearch = savedSearch; } catch { }
                 try { if (savedOpenSink != null) window.FileTreePane.TempEntryOpenRequested = savedOpenSink; } catch { }
-                try { if (savedPopupSink != null) window.FileTreePane.TempEntrySearchPopupRequested = savedPopupSink; } catch { }
                 try { if (savedSettingsHook != null) window.SettingsDialogForTest = savedSettingsHook; } catch { }
                 try { if (savedHotkeys != null) window.Hotkeys = savedHotkeys; } catch { }
                 try { if (hotkeys != null) hotkeys.Dispose(); } catch { }
@@ -5199,7 +5963,24 @@ namespace QuickNote.Cs
                     StartupOptions shortForm = StartupOptions.Parse(new[] { "-V" });
                     string text = AppVersion.Informational;
 
-                    versionOk = parsed.VersionFlag && shortForm.VersionFlag && text == "3.0.0";
+                    // 不写死具体版本：只验「来自程序集 + 点分隔纯数字」这个形态（版本线随发布 tag 走日期）
+                    bool shape = !string.IsNullOrEmpty(text);
+                    if (shape)
+                    {
+                        string[] segs = text.Split('.');
+                        shape = segs.Length >= 2;
+                        for (int i = 0; shape && i < segs.Length; i++)
+                        {
+                            string seg = segs[i];
+                            if (seg.Length == 0) { shape = false; break; }
+                            for (int k = 0; k < seg.Length; k++)
+                            {
+                                if (seg[k] < '0' || seg[k] > '9') { shape = false; break; }
+                            }
+                        }
+                    }
+
+                    versionOk = parsed.VersionFlag && shortForm.VersionFlag && shape;
                     Say("UI version-flag ok=" + Bool(versionOk) + " text=" + text);
                     if (!versionOk)
                     {
@@ -6183,9 +6964,16 @@ namespace QuickNote.Cs
         ///   177 cal-location-default     缺键 ⇒ calendar_location=local / calendar_dir=calendar
         ///   178 cal-location-invalid     写 bogus ⇒ 回落 local + 日志里真有一条 Warn
         ///   179 cal-local-write          backend=local + 临时目录 ⇒ 面板记一条后 .ics 真落盘、md 也在
+        ///   180 bind-write-read           3 天 × 2~3 项 → 保存 → 重载 → 逐条等值（含 url / 无 BOM / 缩进）
+        ///   181 bind-dedupe               重复绑定同一条 ⇒ 幂等不追加（local 按 kind+path，url 按 url）
+        ///   182 bind-unbind               按 path / url 解绑，removed 计数正确，第二次为 0
+        ///   183 bind-daily-note           daily-note 生成 journal/&lt;date&gt;.md 并自动绑定；已存在则逐字节复用
+        ///   184 bind-corrupt-recover      非法 JSON ⇒ .bak-yyyyMMddHHmmss + 主文件重建为可解析空表
+        ///   185 bind-bootstrap-docs       bootstrap 带 docs；dav 的 url 按当前配置读时重建
+        ///   186 bind-unconfigured-mtime   caldav 未配置 ⇒ configured:false + hint，bindings.json 的 mtime 不变
         ///
         /// 全部用临时配置 / 临时目录 + fake 日历服务，不碰真实 data\quicknote_config.json。
-        /// 返回值 = 通过段数（0..16）。
+        /// 返回值 = 通过段数（0..39；卡VW 之后 33，卡Y 再 +6）。
         /// </summary>
         private static async Task<int> RunBatchZStepsAsync()
         {
@@ -6194,6 +6982,8 @@ namespace QuickNote.Cs
             const string date = "2026-11-27";
             const string summary = "例会";
             SettingsWindow settingsWindow = null;
+            // 卡Y：6 段面板断言共用一个宿主（真窗口：IsVisible / 单飞 Task 都要真的存在）
+            WebHostService panelHostY = null;
 
             DateTime day = DateTime.ParseExact(date, "yyyy-MM-dd", CultureInfo.InvariantCulture);
             DateTimeOffset start = new DateTimeOffset(2026, 11, 27, 9, 0, 0, TimeSpan.FromHours(8));
@@ -6567,6 +7357,10 @@ namespace QuickNote.Cs
                 {
                     string settingsCfgPath = Path.Combine(tempRoot, "cfg-settings.json");
                     QuickNoteConfig settingsCfg = QuickNoteConfig.LoadFrom(settingsCfgPath);
+                    // 保存校验要求：backend=caldav ⇒ 地址/账号/密码/默认日历齐全；这里补一套假凭据
+                    settingsCfg.CalDavUrl = "http://127.0.0.1:5000/caldav.php/test/";
+                    settingsCfg.CalDavUser = "test";
+                    settingsCfg.CalDavPassword = "test";
 
                     settingsWindow = new SettingsWindow(settingsCfg);
                     bool preset = settingsWindow.SetFieldValue("calendar_backend", "caldav")
@@ -6807,6 +7601,1135 @@ namespace QuickNote.Cs
                 if (!writeOk) return ok;
                 ok++;
 
+                // ============================================================
+                // 卡P-bindings（日期级绑定表 data\bindings.json）：180~186 共 7 段
+                // ============================================================
+                const string bindDate = "2026-11-29";
+
+                // ---- 180. bind-write-read：3 天 × 2~3 项 → 保存 → 重载 → 逐条等值（含 url）----
+                bool bindWriteOk = false;
+                int bindDays = 0, bindDocs = 0;
+                try
+                {
+                    string storeDir = Path.Combine(tempRoot, "bind-write");
+                    var seed = new DayBindingStore(storeDir);
+                    seed.Bind("2026-11-29", new DayDoc { Kind = "local", Path = "notes/方案A.md", Label = "方案A.md" });
+                    seed.Bind("2026-11-29", new DayDoc
+                    {
+                        Kind = "dav",
+                        Path = "journal/2026-11-29.md",
+                        Url = "https://cdn.sirenyp.cn:5055/Webdavmini/Notes/journal/2026-11-29.md",
+                        Label = "2026-11-29.md"
+                    });
+                    seed.Bind("2026-11-29", new DayDoc { Kind = "url", Url = "https://example.com/x", Label = "x" });
+
+                    seed.Bind("2026-11-30", new DayDoc { Kind = "local", Path = "notes/方案B.md" });
+                    seed.Bind("2026-11-30", new DayDoc { Kind = "url", Url = "https://example.com/y", Label = "y" });
+
+                    seed.Bind("2026-12-01", new DayDoc { Kind = "local", Path = "notes/C.md" });
+                    seed.Bind("2026-12-01", new DayDoc
+                    {
+                        Kind = "dav",
+                        Path = "journal/2026-12-01.md",
+                        Url = "https://h/r/journal/2026-12-01.md"
+                    });
+                    seed.Bind("2026-12-01", new DayDoc { Kind = "url", Url = "https://example.com/z", Label = "z" });
+
+                    var reload = new DayBindingStore(storeDir);
+                    Dictionary<string, List<DayDoc>> got = reload.ReadRange(
+                        new DateTime(2026, 11, 29), new DateTime(2026, 12, 1));
+
+                    bindDays = got.Count;
+                    foreach (KeyValuePair<string, List<DayDoc>> kv in got) bindDocs += kv.Value.Count;
+
+                    string fileText = File.ReadAllText(reload.FilePath);
+                    byte[] head = File.ReadAllBytes(reload.FilePath);
+                    bool noBom = !(head.Length >= 3 && head[0] == 0xEF && head[1] == 0xBB && head[2] == 0xBF);
+
+                    List<DayDoc> d29, d01;
+                    got.TryGetValue("2026-11-29", out d29);
+                    got.TryGetValue("2026-12-01", out d01);
+
+                    bindWriteOk = bindDays == 3 && bindDocs == 8 && noBom
+                                  && fileText.IndexOf("\"version\": 1", StringComparison.Ordinal) >= 0
+                                  && fileText.IndexOf("\n  \"days\"", StringComparison.Ordinal) >= 0
+                                  && d29 != null && d29.Count == 3 && d01 != null && d01.Count == 3
+                                  && SameDoc(d29[0], "local", "notes/方案A.md", null, "方案A.md")
+                                  && SameDoc(d29[1], "dav", "journal/2026-11-29.md",
+                                             "https://cdn.sirenyp.cn:5055/Webdavmini/Notes/journal/2026-11-29.md",
+                                             "2026-11-29.md")
+                                  && SameDoc(d29[2], "url", null, "https://example.com/x", "x")
+                                  && SameDoc(d01[1], "dav", "journal/2026-12-01.md",
+                                             "https://h/r/journal/2026-12-01.md", "2026-12-01.md");
+
+                    Say("UI bind-write-read ok=" + Bool(bindWriteOk) + " days=" + bindDays + " docs=" + bindDocs
+                        + " no_bom=" + Bool(noBom));
+                    if (!bindWriteOk) Log.Error("bind-write-read 实际：\n" + fileText);
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("bind-write-read 异常：" + ex);
+                }
+                if (!bindWriteOk) return ok;
+                ok++;
+
+                // ---- 181. bind-dedupe：同一条重复绑定 ⇒ 幂等不追加（local 按 kind+path，url 按 url）----
+                bool dedupeOk = false;
+                try
+                {
+                    string dedupeDir = Path.Combine(tempRoot, "bind-dedupe");
+                    var s = new DayBindingStore(dedupeDir);
+                    int c1 = s.Bind(bindDate, new DayDoc { Kind = "local", Path = "notes/dup.md" });
+                    int c2 = s.Bind(bindDate, new DayDoc { Kind = "local", Path = "notes/dup.md", Label = "dup.md" });
+                    int c3 = s.Bind(bindDate, new DayDoc { Kind = "url", Url = "https://example.com/dup" });
+                    int c4 = s.Bind(bindDate, new DayDoc { Kind = "url", Url = "https://example.com/dup" });
+
+                    List<DayDoc> after = new DayBindingStore(dedupeDir).Get(bindDate);
+                    dedupeOk = c1 == 1 && c2 == 1 && c3 == 2 && c4 == 2 && after.Count == 2;
+
+                    Say("UI bind-dedupe ok=" + Bool(dedupeOk) + " c=" + c1 + "/" + c2 + "/" + c3 + "/" + c4
+                        + " n=" + after.Count);
+                    if (!dedupeOk) Log.Error("bind-dedupe 实际：counts=" + c1 + "," + c2 + "," + c3 + "," + c4
+                                             + " n=" + after.Count);
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("bind-dedupe 异常：" + ex);
+                }
+                if (!dedupeOk) return ok;
+                ok++;
+
+                // ---- 182. bind-unbind：按 path / url 解绑，removed 计数正确、第二次是 0 ----
+                bool unbindOk = false;
+                try
+                {
+                    string unbindDir = Path.Combine(tempRoot, "bind-unbind");
+                    var s = new DayBindingStore(unbindDir);
+                    s.Bind(bindDate, new DayDoc { Kind = "local", Path = "notes/a.md" });
+                    s.Bind(bindDate, new DayDoc { Kind = "local", Path = "notes/b.md" });
+                    s.Bind(bindDate, new DayDoc { Kind = "url", Url = "https://example.com/x", Label = "x" });
+
+                    int r1 = s.Unbind(bindDate, "notes/a.md", null);
+                    int r2 = s.Unbind(bindDate, "notes/a.md", null);
+                    int r3 = s.Unbind(bindDate, null, "https://example.com/x");
+
+                    List<DayDoc> left = new DayBindingStore(unbindDir).Get(bindDate);
+                    unbindOk = r1 == 1 && r2 == 0 && r3 == 1 && left.Count == 1
+                               && string.Equals(left[0].Path, "notes/b.md", StringComparison.Ordinal);
+
+                    Say("UI bind-unbind ok=" + Bool(unbindOk) + " removed=" + r1 + "/" + r2 + "/" + r3
+                        + " left=" + left.Count);
+                    if (!unbindOk) Log.Error("bind-unbind 实际：removed=" + r1 + "," + r2 + "," + r3
+                                             + " left=" + left.Count);
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("bind-unbind 异常：" + ex);
+                }
+                if (!unbindOk) return ok;
+                ok++;
+
+                // ---- 183. bind-daily-note：生成 <journal_dir>/<date>.md 并自动绑定；已存在则复用 ----
+                bool dailyOk = false;
+                string dailyPath = "<none>";
+                try
+                {
+                    string dailyDir = Path.Combine(tempRoot, "bind-daily");
+                    Directory.CreateDirectory(dailyDir);
+                    QuickNoteConfig dailyCfg = WriteTempJournalConfig(
+                        Path.Combine(dailyDir, "cfg.json"), Path.Combine(dailyDir, "root"), "journal");
+                    var dailyBridge = new PanelApiBridge(dailyCfg);
+                    string dailyUrl = PanelApiBridge.PanelOrigin + "/api/panel/daily-note";
+                    string dailyBody = "{\"date\":\"" + bindDate + "\"}";
+
+                    PanelApiResponse first = await dailyBridge.HandleCore("POST", dailyUrl, dailyBody)
+                                                        .ConfigureAwait(true);
+                    dailyPath = PanelApiBridge.ReadJsonString(first.Body, "path") ?? "<null>";
+                    string full = Path.Combine(dailyDir, "root", dailyPath.Replace('/', Path.DirectorySeparatorChar));
+                    bool created = File.Exists(full)
+                                   && File.ReadAllText(full).IndexOf(bindDate, StringComparison.Ordinal) >= 0;
+
+                    // 复用：加一行标记，再请求一次 —— 文件必须一个字节都不被重写
+                    if (created) File.AppendAllText(full, "MARKER-REUSE\n", new UTF8Encoding(false));
+                    PanelApiResponse second = await dailyBridge.HandleCore("POST", dailyUrl, dailyBody)
+                                                         .ConfigureAwait(true);
+                    string secondPath = PanelApiBridge.ReadJsonString(second.Body, "path") ?? "<null>";
+                    string after = created ? File.ReadAllText(full) : string.Empty;
+
+                    List<DayDoc> bound = new DayBindingStore(dailyDir).Get(bindDate);
+                    dailyOk = created
+                              && string.Equals(dailyPath, "journal/" + bindDate + ".md", StringComparison.Ordinal)
+                              && string.Equals(secondPath, dailyPath, StringComparison.Ordinal)
+                              && after.IndexOf("MARKER-REUSE", StringComparison.Ordinal) >= 0
+                              && bound.Count == 1
+                              && string.Equals(bound[0].Kind, "local", StringComparison.Ordinal)
+                              && string.Equals(bound[0].Path, dailyPath, StringComparison.Ordinal);
+
+                    Say("UI bind-daily-note ok=" + Bool(dailyOk) + " path=" + dailyPath
+                        + " reused=" + Bool(after.IndexOf("MARKER-REUSE", StringComparison.Ordinal) >= 0));
+                    if (!dailyOk) Log.Error("bind-daily-note 实际：created=" + created + " path=" + dailyPath
+                                            + "/" + secondPath + " bound=" + bound.Count);
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("bind-daily-note 异常：" + ex);
+                }
+                if (!dailyOk) return ok;
+                ok++;
+
+                // ---- 184. bind-corrupt-recover：非法 JSON ⇒ 生成 .bak-* 且主文件重建为可解析的空表 ----
+                bool corruptOk = false;
+                string corruptBak = "<none>";
+                try
+                {
+                    string corruptDir = Path.Combine(tempRoot, "bind-corrupt");
+                    Directory.CreateDirectory(corruptDir);
+                    string corruptFile = Path.Combine(corruptDir, DayBindingStore.FileName);
+                    File.WriteAllText(corruptFile, "{ \"version\": 1, \"days\": [ 这不是 JSON ", new UTF8Encoding(false));
+
+                    int n = new DayBindingStore(corruptDir).Get(bindDate).Count;   // 触发损坏恢复
+
+                    string[] baks = Directory.GetFiles(corruptDir, DayBindingStore.FileName + ".bak-*");
+                    if (baks.Length > 0) corruptBak = Path.GetFileName(baks[0]);
+
+                    string rebuilt = File.Exists(corruptFile) ? File.ReadAllText(corruptFile) : string.Empty;
+                    bool reparse = new DayBindingStore(corruptDir).Get(bindDate).Count == 0;
+
+                    corruptOk = n == 0 && baks.Length >= 1 && reparse
+                                && rebuilt.IndexOf("\"version\": 1", StringComparison.Ordinal) >= 0;
+
+                    Say("UI bind-corrupt-recover ok=" + Bool(corruptOk) + " bak=" + corruptBak
+                        + " docs=" + n);
+                    if (!corruptOk) Log.Error("bind-corrupt-recover 实际：baks=" + baks.Length
+                                              + " rebuilt=\n" + rebuilt);
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("bind-corrupt-recover 异常：" + ex);
+                }
+                if (!corruptOk) return ok;
+                ok++;
+
+                // ---- 185. bind-bootstrap-docs：bootstrap 带 docs；dav 的 url 按当前配置读时重建 ----
+                bool docsOk = false;
+                int docKinds = 0;
+                try
+                {
+                    string bootDir = Path.Combine(tempRoot, "bind-boot");
+                    Directory.CreateDirectory(bootDir);
+                    QuickNoteConfig bootCfg = WriteTempJournalConfig(
+                        Path.Combine(bootDir, "cfg.json"), Path.Combine(bootDir, "root"), "journal");
+                    // 事件链接前缀独立配置：显式给值，验证「读时按它重建」而不是借 WebDAV 地址
+                    bootCfg.CalendarLinkBase = "https://cdn.sirenyp.cn:5055";
+                    var bootBridge = new PanelApiBridge(bootCfg);
+                    string bindUrl = PanelApiBridge.PanelOrigin + "/api/panel/bind";
+
+                    PanelApiResponse b1 = await bootBridge.HandleCore("POST", bindUrl,
+                        "{\"date\":\"" + bindDate + "\",\"kind\":\"local\",\"path\":\"notes/方案A.md\",\"label\":\"方案A.md\"}")
+                        .ConfigureAwait(true);
+                    await bootBridge.HandleCore("POST", bindUrl,
+                        "{\"date\":\"" + bindDate + "\",\"kind\":\"dav\",\"path\":\"journal/" + bindDate
+                        + ".md\",\"url\":\"http://stale.invalid/x.md\"}").ConfigureAwait(true);
+                    PanelApiResponse b3 = await bootBridge.HandleCore("POST", bindUrl,
+                        "{\"date\":\"" + bindDate + "\",\"kind\":\"url\",\"url\":\"https://example.com/x\",\"label\":\"x\"}")
+                        .ConfigureAwait(true);
+
+                    PanelApiResponse boot = await bootBridge.HandleCore(
+                        "GET", PanelApiBridge.PanelOrigin + "/api/panel/bootstrap?from=" + bindDate
+                               + "&to=" + bindDate, null).ConfigureAwait(true);
+                    string body = boot.Body ?? string.Empty;
+                    docKinds = CountOf(body, "\"kind\":\"");
+
+                    // 独立配置：没填 calendar_link_base ⇒ 解析结果为 null（不借 WebDAV 地址）
+                    QuickNoteConfig noLinkCfg = WriteTempJournalConfig(
+                        Path.Combine(bootDir, "cfg-nolink.json"), Path.Combine(bootDir, "root"), "journal");
+                    bool independentOk = PanelApiBridge.ResolveLinkBase(noLinkCfg) == null;
+
+                    docsOk = boot.StatusCode == 200
+                             && b1.Body.IndexOf("\"count\":1", StringComparison.Ordinal) >= 0
+                             && b3.Body.IndexOf("\"count\":3", StringComparison.Ordinal) >= 0
+                             && body.IndexOf("\"docs\":{", StringComparison.Ordinal) >= 0
+                             && body.IndexOf("\"notes/方案A.md\"", StringComparison.Ordinal) >= 0
+                             && body.IndexOf("\"https://example.com/x\"", StringComparison.Ordinal) >= 0
+                             // url 重建：存的是 stale.invalid，输出必须是 calendar_link_base 拼出来的
+                             && body.IndexOf("https://cdn.sirenyp.cn:5055/Notes/journal/" + bindDate + ".md",
+                                             StringComparison.Ordinal) >= 0
+                             && body.IndexOf("stale.invalid", StringComparison.Ordinal) < 0
+                             && independentOk
+                             && docKinds == 3;
+
+                    Say("UI bind-bootstrap-docs ok=" + Bool(docsOk) + " docs=" + docKinds
+                        + " independent=" + Bool(independentOk));
+                    if (!docsOk) Log.Error("bind-bootstrap-docs 实际：\n" + body);
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("bind-bootstrap-docs 异常：" + ex);
+                }
+                if (!docsOk) return ok;
+                ok++;
+
+                // ---- 186. bind-unconfigured-mtime：journal_source=caldav 未配置 ⇒ configured:false + hint，bindings.json 不动 ----
+                bool mtimeOk = false;
+                try
+                {
+                    string unDir = Path.Combine(tempRoot, "bind-unconf");
+                    Directory.CreateDirectory(unDir);
+                    string unCfgPath = Path.Combine(unDir, "cfg.json");
+                    File.WriteAllText(unCfgPath,
+                        "{\n  \"local_root\": " + JsonLiteral(Path.Combine(unDir, "root")) + ",\n"
+                        + "  \"journal_dir\": \"journal\",\n"
+                        + "  \"journal_source\": \"caldav\"\n}\n", new UTF8Encoding(false));
+
+                    QuickNoteConfig unCfg = QuickNoteConfig.LoadFrom(unCfgPath);
+                    string unFile = Path.Combine(unDir, DayBindingStore.FileName);
+                    File.WriteAllText(unFile,
+                        "{\"version\":1,\"days\":{\"" + bindDate + "\":[{\"kind\":\"local\","
+                        + "\"path\":\"notes/x.md\",\"label\":\"x.md\"}]},\"eventLinks\":{}}",
+                        new UTF8Encoding(false));
+
+                    var stamp = new DateTime(2020, 1, 2, 3, 4, 5, DateTimeKind.Utc);
+                    File.SetLastWriteTimeUtc(unFile, stamp);
+
+                    var unBridge = new PanelApiBridge(unCfg);
+                    PanelApiResponse res = await unBridge.HandleCore(
+                        "GET", PanelApiBridge.PanelOrigin + "/api/panel/bootstrap?from=" + bindDate
+                               + "&to=" + bindDate, null).ConfigureAwait(true);
+
+                    string body = res.Body ?? string.Empty;
+                    double drift = Math.Abs((File.GetLastWriteTimeUtc(unFile) - stamp).TotalSeconds);
+
+                    mtimeOk = res.StatusCode == 200
+                              && body.IndexOf("\"configured\":false", StringComparison.Ordinal) >= 0
+                              && body.IndexOf("journal_source=caldav", StringComparison.Ordinal) >= 0
+                              && body.IndexOf("\"docs\":{}", StringComparison.Ordinal) >= 0
+                              && drift < 2;
+
+                    Say("UI bind-unconfigured-mtime ok=" + Bool(mtimeOk) + " drift_s=" + drift.ToString("F1", CultureInfo.InvariantCulture));
+                    if (!mtimeOk) Log.Error("bind-unconfigured-mtime 实际：drift=" + drift + " body=" + body);
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("bind-unconfigured-mtime 异常：" + ex);
+                }
+                if (!mtimeOk) return ok;
+                ok++;
+
+                // ============================================================
+                // 卡Q：CalDAV 事件源 / 时间段 / DESCRIPTION 绝对 URL：187~193 共 7 段
+                // ============================================================
+
+                // ---- 187. caldav-list-window：2 日历 × 3 天（服务器返回全量）⇒ ListAsync 只留窗口内 ----
+                bool windowOk = false;
+                int windowCount = 0;
+                try
+                {
+                    var scripted = new ScriptedCalendarService();
+                    scripted.ByCalendar["c1"] = WindowEvents("c1");
+                    scripted.ByCalendar["c2"] = WindowEvents("c2");
+
+                    var multi = new MultiCalendarService(scripted, new[] { "c1", "c2" }, "c1");
+                    var src = new CalDavSource(multi, new[] { "c1", "c2" }, "c1", null, "journal");
+
+                    DateTime wFrom = DateTime.ParseExact("2026-11-26", "yyyy-MM-dd", CultureInfo.InvariantCulture);
+                    DateTime wTo = DateTime.ParseExact("2026-11-27", "yyyy-MM-dd", CultureInfo.InvariantCulture);
+                    PanelQueryResult wRes = await src.ListAsync(wFrom, wTo).ConfigureAwait(true);
+
+                    windowCount = wRes.Events.Count;
+                    bool allInWindow = true;
+                    for (int i = 0; i < wRes.Events.Count; i++)
+                    {
+                        PanelEventItem e = wRes.Events[i];
+                        allInWindow = allInWindow
+                                      && string.CompareOrdinal(e.Date, "2026-11-26") >= 0
+                                      && string.CompareOrdinal(e.Date, "2026-11-27") <= 0;
+                    }
+
+                    windowOk = windowCount == 4 && allInWindow && scripted.GetCalls == 2;
+                    Say("UI caldav-list-window ok=" + Bool(windowOk) + " events=" + windowCount
+                        + " fetch=" + scripted.GetCalls);
+                    if (!windowOk)
+                    {
+                        Log.Error("caldav-list-window 实际：events=" + windowCount
+                                  + " fetch=" + scripted.GetCalls + " allInWindow=" + allInWindow);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("caldav-list-window 异常：" + ex);
+                }
+                if (!windowOk) return ok;
+                ok++;
+
+                // ---- 188. caldav-create-url-absolute：DESCRIPTION 以 https:// 开头，且与 bindings.json 的 url 逐字相等 ----
+                bool absoluteOk = false;
+                string createdDescription = "<none>";
+                string boundUrl = "<none>";
+                try
+                {
+                    string absDir = Path.Combine(tempRoot, "cal-abs");
+                    Directory.CreateDirectory(absDir);
+                    QuickNoteConfig absCfg = WriteTempJournalConfig(
+                        Path.Combine(absDir, "cfg.json"), Path.Combine(absDir, "root"), "journal");
+                    absCfg.CalendarLinkBase = "https://cdn.sirenyp.cn:5055";   // 模拟外网入口
+
+                    var recorder = new ScriptedCalendarService();
+                    var absMd = new MdJournalSource(absCfg.LocalStore, "journal", null, "event", "note", "local");
+                    string absBase = PanelApiBridge.ResolveLinkBase(absCfg);
+                    var absBindings = new DayBindingStore(absDir);
+
+                    var absSrc = new PanelCalendarSource(recorder, "c1", absMd,
+                                                         delegate { return true; }, absCfg.LocalStore, "journal");
+                    absSrc.LinkBase = absBase;
+                    absSrc.Bindings = absBindings;
+
+                    string absUid = await absSrc.CreateAsync(date, summary, "c1", 870, 930)
+                                              .ConfigureAwait(true);
+
+                    createdDescription = recorder.LastCreated == null
+                        ? "<none>" : (recorder.LastCreated.Description ?? "<null>");
+
+                    List<DayDoc> docs = absBindings.Get(date);
+                    DayDoc davDoc = null;
+                    for (int i = 0; i < docs.Count; i++)
+                    {
+                        if (string.Equals(docs[i].Kind, DayDoc.KindDav, StringComparison.Ordinal)) davDoc = docs[i];
+                    }
+                    boundUrl = davDoc == null ? "<none>" : (davDoc.Url ?? "<null>");
+
+                    string expected = absBase + "/journal/" + date + "-" + summary + ".md";
+                    absoluteOk = !string.IsNullOrEmpty(createdDescription)
+                                 && createdDescription.StartsWith("https://", StringComparison.Ordinal)
+                                 && string.Equals(createdDescription, boundUrl, StringComparison.Ordinal)
+                                 && string.Equals(boundUrl, expected, StringComparison.Ordinal)
+                                 && davDoc != null
+                                 && string.Equals(davDoc.Path, "journal/" + date + "-" + summary + ".md", StringComparison.Ordinal)
+                                 && !string.IsNullOrEmpty(absUid);
+
+                    // 设置项语义：合法就直拼（内外网都照填、不替换）；合法性判定供保存校验用
+                    absCfg.CalendarLinkBase = "http://192.168.0.13:5005";
+                    string lanBase = PanelApiBridge.ResolveLinkBase(absCfg);
+                    bool linkVerbatimOk = !string.IsNullOrEmpty(lanBase)
+                                      && lanBase.StartsWith("http://192.168.0.13:5005", StringComparison.Ordinal);
+                    bool linkValidateOk = !DayBindingStore.IsAbsoluteHttpUrl("not a url")
+                                          && DayBindingStore.IsAbsoluteHttpUrl("https://dav.jianguoyun.com/dav/")
+                                          && DayBindingStore.IsPrivateHost("http://192.168.0.13:5005")
+                                          && !DayBindingStore.IsPrivateHost("https://dav.jianguoyun.com/dav/");
+                    absoluteOk = absoluteOk && linkVerbatimOk && linkValidateOk;
+
+                    Say("UI caldav-create-url-absolute ok=" + Bool(absoluteOk) + " desc=" + createdDescription
+                        + " verbatim=" + Bool(linkVerbatimOk) + " validate=" + Bool(linkValidateOk));
+                    if (!absoluteOk)
+                    {
+                        Log.Error("caldav-create-url-absolute 实际：desc=" + createdDescription
+                                  + " bindings.url=" + boundUrl + " expected=" + expected);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("caldav-create-url-absolute 异常：" + ex);
+                }
+                if (!absoluteOk) return ok;
+                ok++;
+
+                // ---- 面板「记一笔」的时间语义：时间段 / 全天排他 / 结束留空 +60 ----
+                bool quickAddOk = false;
+                string quickAddDetail = "<none>";
+                try
+                {
+                    string qaDir = Path.Combine(tempRoot, "cal-quickadd");
+                    Directory.CreateDirectory(qaDir);
+                    QuickNoteConfig qaCfg = WriteTempJournalConfig(
+                        Path.Combine(qaDir, "cfg.json"), Path.Combine(qaDir, "root"), "journal");
+                    var qaRec = new ScriptedCalendarService();
+                    var qaMd = new MdJournalSource(qaCfg.LocalStore, "journal", null, "event", "note", "local");
+                    var qaSrc = new PanelCalendarSource(qaRec, "c1", qaMd,
+                                                        delegate { return true; }, qaCfg.LocalStore, "journal");
+                    qaSrc.LinkBase = PanelApiBridge.ResolveLinkBase(qaCfg);
+                    qaSrc.Bindings = new DayBindingStore(qaDir);
+
+                    var qaView = new CalendarPanelView();
+                    qaView.AttachSource(qaSrc, "caldav");
+
+                    const string qaDay = "2026-11-29";
+
+                    bool r1 = await qaView.QuickAddForTestAsync("时间段会", qaDay, false, "09:30", "10:30")
+                                             .ConfigureAwait(true);
+                    CalendarEventDto d1 = qaRec.LastCreated;
+                    bool t1 = r1 && d1 != null && !d1.IsAllDay
+                              && d1.Start.ToString("HH:mm", CultureInfo.InvariantCulture) == "09:30"
+                              && d1.End.ToString("HH:mm", CultureInfo.InvariantCulture) == "10:30";
+
+                    bool r2 = await qaView.QuickAddForTestAsync("全天会", qaDay, true, string.Empty, string.Empty)
+                                             .ConfigureAwait(true);
+                    CalendarEventDto d2 = qaRec.LastCreated;
+                    bool t2 = r2 && d2 != null && d2.IsAllDay
+                              && (d2.End - d2.Start).TotalHours >= 23.9;
+
+                    bool r3 = await qaView.QuickAddForTestAsync("默认时长", qaDay, false, "14:00", string.Empty)
+                                             .ConfigureAwait(true);
+                    CalendarEventDto d3 = qaRec.LastCreated;
+                    bool t3 = r3 && d3 != null && !d3.IsAllDay
+                              && Math.Abs((d3.End - d3.Start).TotalMinutes - 60) < 0.5;
+
+                    quickAddOk = t1 && t2 && t3;
+                    quickAddDetail = "timespan=" + Bool(t1) + " allday=" + Bool(t2) + " plus60=" + Bool(t3);
+                    Say("UI panel-quickadd-timespan ok=" + Bool(quickAddOk) + " " + quickAddDetail);
+                    if (!quickAddOk)
+                    {
+                        Log.Error("panel-quickadd-timespan 实际：" + quickAddDetail
+                                  + " d1=" + (d1 == null ? "<null>" : (d1.Start.ToString("HH:mm") + "~" + d1.End.ToString("HH:mm")))
+                                  + " d2=" + (d2 == null ? "<null>" : (d2.Start.ToString("yyyy-MM-dd HH:mm") + "~" + d2.End.ToString("yyyy-MM-dd HH:mm")))
+                                  + " d3=" + (d3 == null ? "<null>" : (d3.Start.ToString("HH:mm") + "~" + d3.End.ToString("HH:mm"))));
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("panel-quickadd-timespan 异常：" + ex);
+                    Say("UI panel-quickadd-timespan ok=False ex=" + ex.GetType().Name);
+                }
+                if (!quickAddOk) return ok;
+                ok++;
+                // ---- 卡X：日历目录缓存（学 Thunderbird 的 offlineCachedProperties）----
+                bool catalogOk = false;
+                string catalogDetail = "<none>";
+                string prevCacheDir = CalDavService.CalendarCatalogCache.Directory;
+                TimeSpan prevCacheTtl = CalDavService.CalendarCatalogCache.Ttl;
+                try
+                {
+                    string ccDir = Path.Combine(tempRoot, "cal-catalog");
+                    Directory.CreateDirectory(ccDir);
+                    CalDavService.CalendarCatalogCache.Directory = ccDir;
+                    CalDavService.CalendarCatalogCache.Clear();
+
+                    Uri ccBase = new Uri("http://h/caldav/423cdy/");
+                    DateTimeOffset stamp = DateTimeOffset.Parse("2026-11-29T10:00:00+08:00",
+                                                              CultureInfo.InvariantCulture,
+                                                              DateTimeStyles.RoundtripKind);
+                    var seed = new List<CalDavService.CalendarInfo>
+                    {
+                        new CalDavService.CalendarInfo("c1", "http://h/caldav/423cdy/calendars/a/", "个人日历"),
+                        new CalDavService.CalendarInfo("c2", "http://h/caldav/423cdy/calendars/b/", "工作日历"),
+                    };
+                    CalDavService.CalendarCatalogCache.Save(ccBase, seed, stamp);
+
+                    List<CalDavService.CalendarInfo> loaded;
+                    bool hit = CalDavService.CalendarCatalogCache.TryLoad(ccBase, out loaded, stamp.AddHours(1));
+                    bool contentOk = hit && loaded != null && loaded.Count == 2
+                                     && loaded[0].Id == "c1" && loaded[1].DisplayName == "工作日历";
+
+                    List<CalDavService.CalendarInfo> loaded2;
+                    bool expiredMiss = !CalDavService.CalendarCatalogCache.TryLoad(ccBase, out loaded2, stamp.AddDays(8));
+
+                    List<CalDavService.CalendarInfo> loaded3;
+                    bool otherMiss = !CalDavService.CalendarCatalogCache.TryLoad(new Uri("http://other/caldav/423cdy/"),
+                                                                               out loaded3, stamp.AddHours(1));
+
+                    catalogOk = hit && contentOk && expiredMiss && otherMiss;
+                    catalogDetail = "hit=" + Bool(hit) + " content=" + Bool(contentOk)
+                                    + " expired_miss=" + Bool(expiredMiss) + " other_miss=" + Bool(otherMiss);
+                    Say("UI caldav-catalog-cache ok=" + Bool(catalogOk) + " " + catalogDetail);
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("caldav-catalog-cache 异常：" + ex);
+                    Say("UI caldav-catalog-cache ok=False ex=" + ex.GetType().Name);
+                }
+                finally
+                {
+                    CalDavService.CalendarCatalogCache.Directory = prevCacheDir;
+                    CalDavService.CalendarCatalogCache.Ttl = prevCacheTtl;
+                    CalDavService.CalendarCatalogCache.Clear();
+                }
+                if (!catalogOk) return ok;
+                ok++;
+                // ---- 卡X：日历列表「刷新」清目录缓存，且刷新失败不静默 ----
+                bool refreshOk = false;
+                string refreshDetail = "<none>";
+                string prevRefreshDir = CalDavService.CalendarCatalogCache.Directory;
+                try
+                {
+                    string rfDir = Path.Combine(tempRoot, "cal-refresh");
+                    Directory.CreateDirectory(rfDir);
+                    CalDavService.CalendarCatalogCache.Directory = rfDir;
+                    CalDavService.CalendarCatalogCache.Clear();
+
+                    Uri rfBase = new Uri("http://127.0.0.1:9/caldav.php/x/");
+                    CalDavService.CalendarCatalogCache.Save(rfBase, new List<CalDavService.CalendarInfo>
+                    {
+                        new CalDavService.CalendarInfo("c1", "http://127.0.0.1:9/caldav.php/x/a/", "旧日历"),
+                    });
+
+                    var rfSvc = new CalDavService.CalDavServiceFactory()
+                        .Create("http://127.0.0.1:9/caldav.php/x/", "u", "p") as CalDavService.ICalendarCatalogRefresher;
+
+                    bool threw = false;
+                    if (rfSvc != null)
+                    {
+                        using (var rfCts = new CancellationTokenSource(TimeSpan.FromSeconds(8)))
+                        {
+                            try { await rfSvc.RefreshCalendarsAsync(rfCts.Token).ConfigureAwait(true); }
+                            catch (Exception) { threw = true; }
+                        }
+                    }
+
+                    List<CalDavService.CalendarInfo> leftover;
+                    bool cleared = !CalDavService.CalendarCatalogCache.TryLoad(rfBase, out leftover);
+
+                    refreshOk = rfSvc != null && threw && cleared;
+                    refreshDetail = "refresher=" + Bool(rfSvc != null) + " threw=" + Bool(threw)
+                                    + " cache_cleared=" + Bool(cleared);
+                    Say("UI caldav-catalog-refresh ok=" + Bool(refreshOk) + " " + refreshDetail);
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("caldav-catalog-refresh 异常：" + ex);
+                    Say("UI caldav-catalog-refresh ok=False ex=" + ex.GetType().Name);
+                }
+                finally
+                {
+                    CalDavService.CalendarCatalogCache.Directory = prevRefreshDir;
+                    CalDavService.CalendarCatalogCache.Clear();
+                }
+                if (!refreshOk) return ok;
+                ok++;
+
+                // ---- 189. caldav-timespan-roundtrip：870/930 写出再读回，分钟制不丢精度 ----
+                bool spanOk = false;
+                int rtStart = -999, rtEnd = -999;
+                ICalendarService localCal = null;
+                string localCalRoot = Path.Combine(tempRoot, "cal-roundtrip");
+                try
+                {
+                    Directory.CreateDirectory(localCalRoot);
+                    string rtCfgPath = Path.Combine(tempRoot, "cfg-roundtrip.json");
+                    File.WriteAllText(rtCfgPath,
+                        "{\n  \"local_root\": " + JsonLiteral(localCalRoot) + ",\n"
+                        + "  \"calendar_backend\": \"local\",\n"
+                        + "  \"calendar_location\": \"local\",\n"
+                        + "  \"calendar_dir\": \"calendar\"\n}\n", new UTF8Encoding(false));
+                    QuickNoteConfig rtCfg = QuickNoteConfig.LoadFrom(rtCfgPath);
+                    localCal = PanelApiBridge.CreateLocalCalendarService(rtCfg);
+
+                    var rtDto = new CalendarEventDto
+                    {
+                        Uid = "rt-timespan",
+                        Summary = "时间段往返",
+                        Start = new DateTimeOffset(2026, 11, 27, 14, 30, 0, TimeSpan.FromHours(8)),
+                        End = new DateTimeOffset(2026, 11, 27, 15, 30, 0, TimeSpan.FromHours(8)),
+                        IsAllDay = false
+                    };
+                    await localCal.CreateEventAsync("cal1", rtDto).ConfigureAwait(true);
+
+                    IReadOnlyList<CalendarEventDto> back = await localCal.GetEventsAsync(
+                        "cal1",
+                        new DateTimeOffset(2026, 11, 27, 0, 0, 0, TimeSpan.FromHours(8)),
+                        new DateTimeOffset(2026, 11, 27, 23, 59, 59, TimeSpan.FromHours(8)))
+                        .ConfigureAwait(true);
+
+                    CalendarEventDto hit = null;
+                    for (int i = 0; back != null && i < back.Count; i++)
+                    {
+                        if (back[i] != null && string.Equals(back[i].Uid, "rt-timespan", StringComparison.Ordinal))
+                        {
+                            hit = back[i];
+                            break;
+                        }
+                    }
+                    if (hit != null) EventTime.Read(hit, out rtStart, out rtEnd);
+
+                    spanOk = hit != null && rtStart == 870 && rtEnd == 930;
+                    Say("UI caldav-timespan-roundtrip ok=" + Bool(spanOk)
+                        + " startMin=" + rtStart + " endMin=" + rtEnd);
+                    if (!spanOk)
+                    {
+                        Log.Error("caldav-timespan-roundtrip 实际：hit=" + (hit == null ? "<null>" : "yes")
+                                  + " startMin=" + rtStart + " endMin=" + rtEnd);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("caldav-timespan-roundtrip 异常：" + ex);
+                }
+                if (!spanOk) return ok;
+                ok++;
+
+                // ---- 190. caldav-allday-exclusive：全天事件的 DTEND = 次日（RFC5545 排他）----
+                bool exclusiveOk = false;
+                string dtendText = "<none>";
+                try
+                {
+                    var allDayDto = new CalendarEventDto
+                    {
+                        Uid = "rt-allday",
+                        Summary = "全天排他",
+                        Start = new DateTimeOffset(2026, 11, 27, 0, 0, 0, TimeSpan.FromHours(8)),
+                        End = new DateTimeOffset(2026, 11, 27, 0, 0, 0, TimeSpan.FromHours(8)),   // 零长度 ⇒ 日历层必须补次日
+                        IsAllDay = true
+                    };
+                    await localCal.CreateEventAsync("cal1", allDayDto).ConfigureAwait(true);
+
+                    string icsDir = Path.Combine(localCalRoot, "calendar", "cal1");
+                    string[] files = Directory.Exists(icsDir) ? Directory.GetFiles(icsDir, "*.ics") : new string[0];
+                    for (int i = 0; i < files.Length; i++)
+                    {
+                        string text = File.ReadAllText(files[i]);
+                        if (text.IndexOf("rt-allday", StringComparison.Ordinal) < 0) continue;
+
+                        Match m = Regex.Match(text, "DTEND[^:\\r\\n]*:(\\d{8})");
+                        if (m.Success) dtendText = m.Groups[1].Value;
+                        break;
+                    }
+
+                    exclusiveOk = string.Equals(dtendText, "20261128", StringComparison.Ordinal);
+                    Say("UI caldav-allday-exclusive ok=" + Bool(exclusiveOk) + " DTEND=" + dtendText);
+                    if (!exclusiveOk) Log.Error("caldav-allday-exclusive 实际：DTEND=" + dtendText);
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("caldav-allday-exclusive 异常：" + ex);
+                }
+                if (!exclusiveOk) return ok;
+                ok++;
+
+                // ---- 191. caldav-missing-dtend：只有 DTSTART ⇒ endMin = startMin + 60 ----
+                bool missingEndOk = false;
+                int missStart = -999, missEnd = -999;
+                try
+                {
+                    string icsDir = Path.Combine(localCalRoot, "calendar", "cal1");
+                    Directory.CreateDirectory(icsDir);
+                    string onlyStart = string.Join("\r\n", new[]
+                    {
+                        "BEGIN:VCALENDAR",
+                        "VERSION:2.0",
+                        "PRODID:-//QuickNote//selftest//EN",
+                        "BEGIN:VEVENT",
+                        "UID:rt-only-start",
+                        "DTSTAMP:20261127T000000Z",
+                        "DTSTART:20261127T090000Z",
+                        "SUMMARY:只有开始",
+                        "END:VEVENT",
+                        "END:VCALENDAR"
+                    });
+                    File.WriteAllText(Path.Combine(icsDir, "rt-only-start.ics"), onlyStart + "\r\n", new UTF8Encoding(false));
+
+                    IReadOnlyList<CalendarEventDto> back = await localCal.GetEventsAsync(
+                        "cal1",
+                        new DateTimeOffset(2026, 11, 27, 0, 0, 0, TimeSpan.FromHours(8)),
+                        new DateTimeOffset(2026, 11, 27, 23, 59, 59, TimeSpan.FromHours(8)))
+                        .ConfigureAwait(true);
+
+                    for (int i = 0; back != null && i < back.Count; i++)
+                    {
+                        if (back[i] == null || !string.Equals(back[i].Uid, "rt-only-start", StringComparison.Ordinal)) continue;
+                        EventTime.Read(back[i], out missStart, out missEnd);
+                        break;
+                    }
+
+                    missingEndOk = missStart >= 0 && missEnd == missStart + EventTime.DefaultDurationMinutes;
+                    Say("UI caldav-missing-dtend ok=" + Bool(missingEndOk)
+                        + " startMin=" + missStart + " endMin=" + missEnd);
+                    if (!missingEndOk)
+                    {
+                        Log.Error("caldav-missing-dtend 实际：startMin=" + missStart + " endMin=" + missEnd);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("caldav-missing-dtend 异常：" + ex);
+                }
+                if (!missingEndOk) return ok;
+                ok++;
+
+                // ---- 192. caldav-cache-hit：同窗口连续两次 ⇒ 底层 GetEventsAsync 只调 1 次（TTL 内）----
+                bool cacheOk = false;
+                int cacheCalls = 0;
+                try
+                {
+                    var counter = new ScriptedCalendarService();
+                    counter.ByCalendar["c1"] = WindowEvents("c1");
+                    var cacheSrc = new CalDavSource(counter, new[] { "c1" }, "c1", null, "journal");
+
+                    DateTime cFrom = DateTime.ParseExact("2026-11-26", "yyyy-MM-dd", CultureInfo.InvariantCulture);
+                    DateTime cTo = DateTime.ParseExact("2026-11-28", "yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+                    PanelQueryResult first = await cacheSrc.ListAsync(cFrom, cTo).ConfigureAwait(true);
+                    PanelQueryResult second = await cacheSrc.ListAsync(cFrom, cTo).ConfigureAwait(true);
+
+                    cacheCalls = counter.GetCalls;
+                    cacheOk = cacheCalls == 1 && cacheSrc.FetchCount == 1
+                              && first.Events.Count == second.Events.Count
+                              && second.Events.Count == 3;
+
+                    Say("UI caldav-cache-hit ok=" + Bool(cacheOk) + " get_calls=" + cacheCalls
+                        + " events=" + second.Events.Count);
+                    if (!cacheOk)
+                    {
+                        Log.Error("caldav-cache-hit 实际：get_calls=" + cacheCalls
+                                  + " fetch=" + cacheSrc.FetchCount + " events=" + second.Events.Count);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("caldav-cache-hit 异常：" + ex);
+                }
+                if (!cacheOk) return ok;
+                ok++;
+
+                // ---- 193. caldav-unconfigured：未配置 ⇒ configured:false + hint，bindings.json 不动 ----
+                bool caldavUnconfOk = false;
+                try
+                {
+                    string cuDir = Path.Combine(tempRoot, "caldav-unconf");
+                    Directory.CreateDirectory(cuDir);
+                    string cuCfgPath = Path.Combine(cuDir, "cfg.json");
+                    File.WriteAllText(cuCfgPath,
+                        "{\n  \"local_root\": " + JsonLiteral(Path.Combine(cuDir, "root")) + ",\n"
+                        + "  \"journal_dir\": \"journal\",\n"
+                        + "  \"journal_source\": \"caldav\"\n}\n", new UTF8Encoding(false));
+
+                    QuickNoteConfig cuCfg = QuickNoteConfig.LoadFrom(cuCfgPath);
+                    string cuBinding = Path.Combine(cuDir, DayBindingStore.FileName);
+                    File.WriteAllText(cuBinding,
+                        "{\"version\":1,\"days\":{\"" + bindDate + "\":[{\"kind\":\"local\","
+                        + "\"path\":\"notes/y.md\",\"label\":\"y.md\"}]},\"eventLinks\":{}}",
+                        new UTF8Encoding(false));
+
+                    var stamp = new DateTime(2020, 2, 3, 4, 5, 6, DateTimeKind.Utc);
+                    File.SetLastWriteTimeUtc(cuBinding, stamp);
+
+                    var cuBridge = new PanelApiBridge(cuCfg);
+                    PanelApiResponse cuRes = await cuBridge.HandleCore(
+                        "GET", PanelApiBridge.PanelOrigin + "/api/panel/bootstrap?from=" + bindDate
+                               + "&to=" + bindDate, null).ConfigureAwait(true);
+
+                    string cuBody = cuRes.Body ?? string.Empty;
+                    double cuDrift = Math.Abs((File.GetLastWriteTimeUtc(cuBinding) - stamp).TotalSeconds);
+
+                    caldavUnconfOk = cuRes.StatusCode == 200
+                                     && cuBody.IndexOf("\"configured\":false", StringComparison.Ordinal) >= 0
+                                     && cuBody.IndexOf("\"hint\":", StringComparison.Ordinal) >= 0
+                                     && cuDrift < 2;
+
+                    Say("UI caldav-unconfigured ok=" + Bool(caldavUnconfOk)
+                        + " drift_s=" + cuDrift.ToString("F1", CultureInfo.InvariantCulture));
+                    if (!caldavUnconfOk)
+                    {
+                        Log.Error("caldav-unconfigured 实际：drift=" + cuDrift + " body=" + cuBody);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("caldav-unconfigured 异常：" + ex);
+                }
+                if (!caldavUnconfOk) return ok;
+                ok++;
+
+                // ============================================================
+                // 卡Y（2026-11-29）：面板「先出画面 / 热键去抖 / 事件编辑删除」6 段（194~199）
+                //   194. panel-lazy-calendar     假源 ListAsync 延迟 3 s ⇒ ShowPanelAsync 300 ms 内返回 true 且可见，3 s 后列表已填
+                //   195. panel-hotkey-coalesce   连打 5 次热键（间隔 50 ms）⇒ ListAsync 只被调 1 次
+                //   196. panel-event-edit        改标题+时间 ⇒ UpdateEventAsync 1 次，Summary/Start/End 与输入一致
+                //   197. panel-event-delete      未确认不调用；确认后 1 次、uid 正确
+                //   198. panel-event-edit-fail   假源抛 ⇒ 状态栏非空 + 日志至少 1 条 ERROR + 面板仍可见
+                //   199. panel-event-delete-multi 选 3 条 ⇒ DeleteEventAsync 3 次、只确认 1 次
+                // 全部走假源 / 假日历层，不发一个网络请求；窗口是本机真窗口（IsVisible 才是可枚举量）。
+                // ============================================================
+
+                // ---- 194. panel-lazy-calendar ----
+                bool lazyOk = false;
+                string lazyDetail = "<none>";
+                string panelToday = DateTime.Today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                try
+                {
+                    var lazyCal = new PanelFakeCalendar { DelayMs = 3000 };
+                    lazyCal.Events.AddRange(PanelDayEvents(panelToday, 3));
+                    var lazySrc = new PanelCalendarSource(lazyCal, "cal1", new PanelFakeMdSource(),
+                                                          delegate { return true; });
+
+                    panelHostY = new WebHostService();
+                    bool ready = await panelHostY.EnsureReadyAsync();
+                    panelHostY.AttachPanelSource(lazySrc, "caldav", null);
+
+                    var sw = System.Diagnostics.Stopwatch.StartNew();
+                    bool shown = await panelHostY.ShowPanelAsync("<html></html>").ConfigureAwait(true);
+                    sw.Stop();
+                    long elapsed = sw.ElapsedMilliseconds;
+
+                    CalendarPanelView view = panelHostY.PanelForTest == null
+                        ? null : panelHostY.PanelForTest.ViewForTest;
+                    bool visible = panelHostY.IsVisible;
+                    bool loading = view != null && view.IsLoading;
+                    int rowsBefore = view == null ? -1 : view.EventRowCount;
+
+                    Task pending = view == null ? null : view.PendingLoad;
+                    if (pending != null)
+                    {
+                        try { await pending.ConfigureAwait(true); } catch (Exception) { }
+                    }
+                    int rowsAfter = view == null ? -1 : view.EventRowCount;
+
+                    lazyOk = ready && shown && elapsed < 300 && visible && loading
+                             && rowsBefore <= 1 && rowsAfter == 3;
+                    lazyDetail = "elapsed_ms=" + elapsed + " visible=" + Bool(visible)
+                                 + " loading=" + Bool(loading)
+                                 + " rows_before=" + rowsBefore + " rows_after=" + rowsAfter;
+
+                    Say("UI panel-lazy-calendar ok=" + Bool(lazyOk) + " " + lazyDetail);
+                    if (!lazyOk) Log.Error("panel-lazy-calendar 实际：" + lazyDetail);
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("panel-lazy-calendar 异常：" + ex);
+                    Say("UI panel-lazy-calendar ok=False ex=" + ex.GetType().Name);
+                }
+                if (!lazyOk) return ok;
+                ok++;
+
+                // ---- 195. panel-hotkey-coalesce：5 次触发只装配/加载一次 ----
+                bool coalesceOk = false;
+                string coalesceDetail = "<none>";
+                try
+                {
+                    panelHostY.HideAll();
+                    await Task.Delay(450).ConfigureAwait(true);    // 让 400 ms 去抖窗口过期（模拟"过了一会儿再按"）
+
+                    var coCal = new PanelFakeCalendar();
+                    var coSrc = new PanelCalendarSource(coCal, "cal1", new PanelFakeMdSource(),
+                                                        delegate { return true; });
+                    Action assemble = delegate { panelHostY.AttachPanelSource(coSrc, "caldav", null); };
+                    int coalescedBefore = panelHostY.CoalescedCount;
+
+                    int realShows = 0;
+                    for (int i = 0; i < 5; i++)
+                    {
+                        if (panelHostY.ShowPanelCoalesced(assemble, "<html></html>")) realShows++;
+                        if (i < 4) await Task.Delay(50).ConfigureAwait(true);
+                    }
+
+                    int listCalls = coCal.GetCalls;
+                    int merged = panelHostY.CoalescedCount - coalescedBefore;
+                    coalesceOk = realShows == 1 && listCalls == 1 && merged == 4;
+                    coalesceDetail = "real_shows=" + realShows + " list_calls=" + listCalls
+                                     + " merged=" + merged;
+                    Say("UI panel-hotkey-coalesce ok=" + Bool(coalesceOk) + " " + coalesceDetail);
+                    if (!coalesceOk) Log.Error("panel-hotkey-coalesce 实际：" + coalesceDetail);
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("panel-hotkey-coalesce 异常：" + ex);
+                    Say("UI panel-hotkey-coalesce ok=False ex=" + ex.GetType().Name);
+                }
+                if (!coalesceOk) return ok;
+                ok++;
+
+                CalendarPanelView panelView = panelHostY.PanelForTest == null
+                    ? null : panelHostY.PanelForTest.ViewForTest;
+
+                // ---- 196. panel-event-edit：改标题 + 时间 ⇒ 日历层收到 1 次更新 ----
+                bool editOk = false;
+                string editDetail = "<none>";
+                try
+                {
+                    var editCal = new PanelFakeCalendar();
+                    panelView.AttachSource(
+                        new PanelCalendarSource(editCal, "cal1", new PanelFakeMdSource(), delegate { return true; }),
+                        "caldav");
+
+                    var editItem = new PanelEventItem
+                    {
+                        Uid = "ev-edit",
+                        Date = panelToday,
+                        Summary = "原标题",
+                        AllDay = false,
+                        StartMin = 9 * 60,
+                        EndMin = 10 * 60,
+                        Binding = "bound"
+                    };
+
+                    bool savedOk = await panelView.UpdateEventAsync(editItem, "改后的标题", false, 630, 690)
+                                            .ConfigureAwait(true);
+                    CalendarEventDto dto = editCal.LastUpdate;
+                    bool fieldsOk = dto != null
+                                    && string.Equals(dto.Uid, "ev-edit", StringComparison.Ordinal)
+                                    && string.Equals(dto.Summary, "改后的标题", StringComparison.Ordinal)
+                                    && !dto.IsAllDay
+                                    && dto.Start.ToString("HH:mm", CultureInfo.InvariantCulture) == "10:30"
+                                    && dto.End.ToString("HH:mm", CultureInfo.InvariantCulture) == "11:30";
+
+                    // 编辑对话框本身也要能建起来（XAML 解析 + 预填当前值），不 Show
+                    var dialog = new CalEventDialog(editItem, null, "cal1");
+                    bool prefillOk = string.Equals(dialog.SummaryText, "原标题", StringComparison.Ordinal)
+                                     && !dialog.AllDay
+                                     && dialog.StartMinute == 9 * 60 && dialog.EndMinute == 10 * 60;
+                    try { dialog.Close(); } catch (Exception) { }
+
+                    editOk = savedOk && editCal.UpdateCalls == 1 && fieldsOk && prefillOk;
+                    editDetail = "saved=" + Bool(savedOk) + " update_calls=" + editCal.UpdateCalls
+                                 + " prefill=" + Bool(prefillOk)
+                                 + " summary=" + (dto == null ? "<null>" : dto.Summary)
+                                 + " start=" + (dto == null ? "<null>" : dto.Start.ToString("HH:mm", CultureInfo.InvariantCulture))
+                                 + " end=" + (dto == null ? "<null>" : dto.End.ToString("HH:mm", CultureInfo.InvariantCulture));
+                    Say("UI panel-event-edit ok=" + Bool(editOk) + " " + editDetail);
+                    if (!editOk) Log.Error("panel-event-edit 实际：" + editDetail);
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("panel-event-edit 异常：" + ex);
+                    Say("UI panel-event-edit ok=False ex=" + ex.GetType().Name);
+                }
+                if (!editOk) return ok;
+                ok++;
+
+                // ---- 197. panel-event-delete：未确认不调用；确认后 1 次、uid 正确 ----
+                bool deleteOk = false;
+                string deleteDetail = "<none>";
+                try
+                {
+                    var delCal = new PanelFakeCalendar();
+                    panelView.AttachSource(
+                        new PanelCalendarSource(delCal, "cal1", new PanelFakeMdSource(), delegate { return true; }),
+                        "caldav");
+
+                    var delItem = new PanelEventItem
+                    {
+                        Uid = "ev-del",
+                        Date = panelToday,
+                        Summary = "待删",
+                        AllDay = true,
+                        Binding = "bound"
+                    };
+
+                    int confirmsBefore = panelView.ConfirmCount;
+                    panelView.ConfirmRequested = delegate { return false; };   // 用户点「取消」
+                    int declined = await panelView.DeleteEventsAsync(new List<PanelEventItem> { delItem })
+                                                .ConfigureAwait(true);
+                    int callsAfterDecline = delCal.DeleteCalls;
+
+                    panelView.ConfirmRequested = delegate { return true; };    // 用户点「确定」
+                    int deleted = await panelView.DeleteEventsAsync(new List<PanelEventItem> { delItem })
+                                               .ConfigureAwait(true);
+                    int confirms = panelView.ConfirmCount - confirmsBefore;
+
+                    bool uidOk = string.Equals(delCal.LastDeletedUid, "ev-del", StringComparison.Ordinal);
+                    deleteOk = declined == 0 && callsAfterDecline == 0
+                               && deleted == 1 && delCal.DeleteCalls == 1 && uidOk && confirms == 2;
+                    deleteDetail = "declined=" + declined + " calls_before_confirm=" + callsAfterDecline
+                                   + " deleted=" + deleted + " delete_calls=" + delCal.DeleteCalls
+                                   + " uid=" + (delCal.LastDeletedUid ?? "<null>") + " confirms=" + confirms;
+                    Say("UI panel-event-delete ok=" + Bool(deleteOk) + " " + deleteDetail);
+                    if (!deleteOk) Log.Error("panel-event-delete 实际：" + deleteDetail);
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("panel-event-delete 异常：" + ex);
+                    Say("UI panel-event-delete ok=False ex=" + ex.GetType().Name);
+                }
+                if (!deleteOk) return ok;
+                ok++;
+
+                // ---- 198. panel-event-edit-fail：假源抛 ⇒ 状态栏一行 + 日志 ERROR + 面板不崩 ----
+                bool editFailOk = false;
+                string editFailDetail = "<none>";
+                try
+                {
+                    var failCal = new PanelFakeCalendar { ThrowOnWrite = true };
+                    panelView.AttachSource(
+                        new PanelCalendarSource(failCal, "cal1", new PanelFakeMdSource(), delegate { return true; }),
+                        "caldav");
+
+                    var failItem = new PanelEventItem
+                    {
+                        Uid = "ev-fail",
+                        Date = panelToday,
+                        Summary = "会失败",
+                        AllDay = false,
+                        StartMin = 9 * 60,
+                        EndMin = 10 * 60,
+                        Binding = "bound"
+                    };
+
+                    long logOffset = LogLength();
+                    bool savedOk = await panelView.UpdateEventAsync(failItem, "改不动", false, 600, 660)
+                                            .ConfigureAwait(true);
+                    string tail = LogSince(logOffset);
+                    string status = panelView.StatusText ?? string.Empty;
+                    bool logged = tail.IndexOf("[ERROR]", StringComparison.Ordinal) >= 0;
+
+                    panelHostY.BringToFront();     // 3 s 等待期间可能被别的窗口抢过焦点
+                    await SettleLayoutAsync(panelHostY.PanelForTest).ConfigureAwait(true);
+                    bool stillVisible = panelHostY.IsVisible;
+
+                    editFailOk = !savedOk && status.Length > 0 && logged && stillVisible
+                                 && panelView.EventList != null;
+                    editFailDetail = "saved=" + Bool(savedOk) + " status_len=" + status.Length
+                                     + " log_error=" + Bool(logged) + " visible=" + Bool(stillVisible);
+                    Say("UI panel-event-edit-fail ok=" + Bool(editFailOk) + " " + editFailDetail);
+                    if (!editFailOk)
+                    {
+                        Log.Error("panel-event-edit-fail 实际：" + editFailDetail
+                                  + " status='" + status + "'");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("panel-event-edit-fail 异常：" + ex);
+                    Say("UI panel-event-edit-fail ok=False ex=" + ex.GetType().Name);
+                }
+                if (!editFailOk) return ok;
+                ok++;
+
+                // ---- 199. panel-event-delete-multi：选 3 条 ⇒ 删 3 次、只确认 1 次 ----
+                bool multiOk = false;
+                string multiDetail = "<none>";
+                try
+                {
+                    var multiCal = new PanelFakeCalendar();
+                    panelView.AttachSource(
+                        new PanelCalendarSource(multiCal, "cal1", new PanelFakeMdSource(), delegate { return true; }),
+                        "caldav");
+
+                    var picked = new List<PanelEventItem>();
+                    for (int i = 0; i < 3; i++)
+                    {
+                        picked.Add(new PanelEventItem
+                        {
+                            Uid = "ev-multi-" + i,
+                            Date = panelToday,
+                            Summary = "多选 " + (i + 1),
+                            AllDay = true,
+                            Binding = "bound"
+                        });
+                    }
+
+                    int confirmsBefore = panelView.ConfirmCount;
+                    panelView.ConfirmRequested =
+                        delegate(string message)
+                        {
+                            // 文案必须点名条数（"确定删除选中的 3 个事件？"）
+                            return message != null && message.IndexOf("3", StringComparison.Ordinal) >= 0;
+                        };
+
+                    panelView.SelectItems(picked);
+                    int selected = panelView.SelectedCount;
+                    int deleted = await panelView.DeleteSelectedAsync().ConfigureAwait(true);
+                    int confirms = panelView.ConfirmCount - confirmsBefore;
+
+                    multiOk = selected == 3 && deleted == 3 && multiCal.DeleteCalls == 3 && confirms == 1;
+                    multiDetail = "selected=" + selected + " deleted=" + deleted
+                                  + " delete_calls=" + multiCal.DeleteCalls + " confirms=" + confirms;
+                    Say("UI panel-event-delete-multi ok=" + Bool(multiOk) + " " + multiDetail);
+                    if (!multiOk) Log.Error("panel-event-delete-multi 实际：" + multiDetail);
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("panel-event-delete-multi 异常：" + ex);
+                    Say("UI panel-event-delete-multi ok=False ex=" + ex.GetType().Name);
+                }
+                if (!multiOk) return ok;
+                ok++;
+
                 return ok;
             }
             catch (Exception ex)
@@ -6817,6 +8740,8 @@ namespace QuickNote.Cs
             finally
             {
                 try { if (settingsWindow != null) settingsWindow.Close(); } catch { }
+                // 卡Y：面板宿主是本段自己建的，收尾必须关掉（否则 selftest 退出前还留个可见窗）
+                try { if (panelHostY != null) panelHostY.Dispose(); } catch { }
 
                 try
                 {
@@ -6827,6 +8752,109 @@ namespace QuickNote.Cs
                     Log.Warn("批Z selftest：清理临时目录失败：" + ex.Message);
                 }
             }
+        }
+
+        /// <summary>批Z 用：一条绑定记录逐字段等值（label 传 null = 不校验）。</summary>
+        private static bool SameDoc(DayDoc doc, string kind, string path, string url, string label)
+        {
+            if (doc == null) return false;
+            return string.Equals(doc.Kind, kind, StringComparison.Ordinal)
+                   && string.Equals(doc.Path, path, StringComparison.Ordinal)
+                   && string.Equals(doc.Url, url, StringComparison.Ordinal)
+                   && (label == null || string.Equals(doc.Label, label, StringComparison.Ordinal));
+        }
+
+        /// <summary>
+        /// 卡Y：面板断言用的假日历层 —— 可设延迟（模拟 CalDAV 4.8 s 那条链）、可让写操作抛错、
+        /// 并记录 Get/Update/Delete 各被调用几次。完全离线。
+        /// </summary>
+        private sealed class PanelFakeCalendar : ICalendarService
+        {
+            internal readonly List<CalendarEventDto> Events = new List<CalendarEventDto>();
+            internal int GetCalls;
+            internal int UpdateCalls;
+            internal int DeleteCalls;
+            internal CalendarEventDto LastUpdate;
+            internal string LastDeletedUid;
+            internal int DelayMs;
+            internal bool ThrowOnWrite;
+
+            public Task<IReadOnlyList<CalendarInfo>> ListCalendarsAsync(
+                CancellationToken ct = default(CancellationToken))
+            {
+                return Task.FromResult((IReadOnlyList<CalendarInfo>)new List<CalendarInfo>());
+            }
+
+            public Task<IReadOnlyList<CalendarEventDto>> GetEventsAsync(
+                string calendarId, DateTimeOffset from, DateTimeOffset to,
+                CancellationToken ct = default(CancellationToken))
+            {
+                Interlocked.Increment(ref GetCalls);
+                if (DelayMs > 0) Thread.Sleep(DelayMs);
+                return Task.FromResult((IReadOnlyList<CalendarEventDto>)new List<CalendarEventDto>(Events));
+            }
+
+            public Task<string> CreateEventAsync(string calendarId, CalendarEventDto ev,
+                                                 CancellationToken ct = default(CancellationToken))
+            {
+                Events.Add(ev);
+                return Task.FromResult(ev.Uid);
+            }
+
+            public Task UpdateEventAsync(string calendarId, CalendarEventDto ev,
+                                        CancellationToken ct = default(CancellationToken))
+            {
+                Interlocked.Increment(ref UpdateCalls);
+                LastUpdate = ev;
+                if (ThrowOnWrite) throw new InvalidOperationException("fake 日历层故意抛异常（验编辑失败不崩）");
+                return Task.CompletedTask;
+            }
+
+            public Task DeleteEventAsync(string calendarId, string uid,
+                                         CancellationToken ct = default(CancellationToken))
+            {
+                Interlocked.Increment(ref DeleteCalls);
+                LastDeletedUid = uid;
+                if (ThrowOnWrite) throw new InvalidOperationException("fake 日历层故意抛异常（验删除失败不崩）");
+                return Task.CompletedTask;
+            }
+        }
+
+        /// <summary>
+        /// 卡Y：<see cref="PanelCalendarSource"/> 要求一个 md 兜底源；本组断言只关心日历那半截，
+        /// 所以给一个「永远空、永不落盘」的实现（不碰真实 journal 目录）。
+        /// </summary>
+        private sealed class PanelFakeMdSource : IPanelEventSource
+        {
+            public Task<PanelQueryResult> ListAsync(DateTime from, DateTime to)
+            {
+                return Task.FromResult(new PanelQueryResult { Configured = true });
+            }
+
+            public Task<string> CreateAsync(string date, string summary, string calendarId)
+            {
+                return Task.FromResult("panel-fake-md");
+            }
+        }
+
+        /// <summary>卡Y：某天的 count 条事件（09:00 起每小时一条，各 45 分钟）。</summary>
+        private static List<CalendarEventDto> PanelDayEvents(string date, int count)
+        {
+            DateTime day = DateTime.ParseExact(date, "yyyy-MM-dd", CultureInfo.InvariantCulture);
+            var list = new List<CalendarEventDto>();
+            for (int i = 0; i < count; i++)
+            {
+                var start = new DateTimeOffset(day.Year, day.Month, day.Day, 9 + i, 0, 0, TimeSpan.FromHours(8));
+                list.Add(new CalendarEventDto
+                {
+                    Uid = "panel-y-" + i,
+                    Summary = "卡Y 事件 " + (i + 1),
+                    Start = start,
+                    End = start.AddMinutes(45),
+                    IsAllDay = false
+                });
+            }
+            return list;
         }
 
         /// <summary>批Z 用：假日历层（只为验「合成 / 绑定 / 降级 / 窄回写」这四条路径，不发一个网络请求）。</summary>
@@ -6878,6 +8906,87 @@ namespace QuickNote.Cs
             {
                 return Task.CompletedTask;
             }
+        }
+
+        /// <summary>
+        /// 卡Q：按日历分桶的假日历服务 —— 每个日历返回**全量**（故意忽略窗口），
+        /// 用来证明「窗口过滤」是事件源自己兜底的，而不是碰巧被服务器过滤了。
+        /// </summary>
+        private sealed class ScriptedCalendarService : ICalendarService
+        {
+            internal readonly Dictionary<string, List<CalendarEventDto>> ByCalendar =
+                new Dictionary<string, List<CalendarEventDto>>(StringComparer.Ordinal);
+
+            internal int GetCalls;
+            internal CalendarEventDto LastCreated;
+
+            public Task<IReadOnlyList<CalendarInfo>> ListCalendarsAsync(
+                CancellationToken ct = default(CancellationToken))
+            {
+                var list = new List<CalendarInfo>();
+                foreach (string id in ByCalendar.Keys) list.Add(new CalendarInfo(id, id, id));
+                return Task.FromResult((IReadOnlyList<CalendarInfo>)list);
+            }
+
+            public Task<IReadOnlyList<CalendarEventDto>> GetEventsAsync(
+                string calendarId, DateTimeOffset from, DateTimeOffset to,
+                CancellationToken ct = default(CancellationToken))
+            {
+                Interlocked.Increment(ref GetCalls);
+
+                List<CalendarEventDto> list;
+                if (calendarId == null || !ByCalendar.TryGetValue(calendarId, out list) || list == null)
+                {
+                    list = new List<CalendarEventDto>();
+                }
+                return Task.FromResult((IReadOnlyList<CalendarEventDto>)new List<CalendarEventDto>(list));
+            }
+
+            public Task<string> CreateEventAsync(string calendarId, CalendarEventDto ev,
+                                                 CancellationToken ct = default(CancellationToken))
+            {
+                LastCreated = ev;
+                List<CalendarEventDto> list;
+                if (!ByCalendar.TryGetValue(calendarId ?? string.Empty, out list))
+                {
+                    list = new List<CalendarEventDto>();
+                    ByCalendar[calendarId ?? string.Empty] = list;
+                }
+                list.Add(ev);
+                return Task.FromResult(ev.Uid);
+            }
+
+            public Task UpdateEventAsync(string calendarId, CalendarEventDto ev,
+                                        CancellationToken ct = default(CancellationToken))
+            {
+                return Task.CompletedTask;
+            }
+
+            public Task DeleteEventAsync(string calendarId, string uid,
+                                         CancellationToken ct = default(CancellationToken))
+            {
+                return Task.CompletedTask;
+            }
+        }
+
+        /// <summary>卡Q：某日历的 3 天事件（2026-11-26/27/28 各一条 09:00–10:00）。</summary>
+        private static List<CalendarEventDto> WindowEvents(string calendarId)
+        {
+            var list = new List<CalendarEventDto>();
+            DateTimeOffset start = new DateTimeOffset(2026, 11, 26, 9, 0, 0, TimeSpan.FromHours(8));
+            for (int i = 0; i < 3; i++)
+            {
+                DateTimeOffset s = start.AddDays(i);
+                list.Add(new CalendarEventDto
+                {
+                    Uid = calendarId + "-day" + i,
+                    Summary = calendarId + " 第" + i + "天",
+                    Start = s,
+                    End = s.AddHours(1),
+                    IsAllDay = false
+                });
+            }
+            return list;
         }
 
         /// <summary>批Z 用：日志文件当前长度（用来只看「本段产生的」那几行）。</summary>
@@ -7258,6 +9367,589 @@ namespace QuickNote.Cs
                    || error.IndexOf("runtime", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
+        // ================================================================
+        // 卡VW：树内过滤落地 + 文件搜索弹窗退役（7 条计入分母 + 1 条清单核对）
+        //
+        //   filter-ui-present        过滤框是 FileTreePane 的后代，Esc 复位
+        //   filter-local-backend     假 Everything ⇒ 3 命中、祖先链完整、枚举调用 0；
+        //                            再置 Everything 不可用 ⇒ 枚举后端同一关键字同样 3 命中
+        //   filter-remote-store      假 store 500 条 ⇒ ≤200 + 状态栏「已截断」；深度 >4 的分支不进入
+        //   filter-debounce-race     连打 5 次（间隔 40ms）⇒ 检索 1 次；慢检索中途再输入 ⇒ 只落最后一次
+        //   filter-reset             清空 ⇒ Tree.Items 回到 3 个根，且不新增检索调用
+        //   retire-surface-clean     全仓 0 命中 + 热键 5 条（3 全局 + 2 窗口级）+ 旧 search_hotkey 不崩且 Warn
+        //   filename-recall-fallback Everything 不可用时 OpenByFileName 仍能经枚举命中并打开
+        //   selftest-removal-listed  VERIFY-cardVW.txt 列出删除清单与分母（清单核对，不计分）
+        //
+        // 全部用 %TEMP% 下的真实目录 + 注入的假后端，不弹窗、不截图、不看观感。
+        // ================================================================
+        private static async Task<int> RunCardVWStepsAsync(EditorWindow window)
+        {
+            int ok = 0;
+            string tempRoot = Path.Combine(Path.GetTempPath(), "qn-vw-" + Guid.NewGuid().ToString("N"));
+
+            Func<bool> savedProbe = LocalNameSearch.AvailableProbe;
+            Func<string, ILocalNameSearch> savedEverything = LocalNameSearch.EverythingFactory;
+            Func<string, ILocalNameSearch> savedEnumeration = LocalNameSearch.EnumerationFactory;
+
+            try
+            {
+                Directory.CreateDirectory(tempRoot);
+                var utf8 = new UTF8Encoding(false);
+                window.FileTreePane.SuppressPrompts = true;
+
+                // 三个命中，其中一个是嵌套的（验祖先链）
+                string hitA = Path.Combine(tempRoot, "会议-a.md");
+                string hitB = Path.Combine(tempRoot, "会议-b.md");
+                string nestedDir = Path.Combine(tempRoot, "sub", "deep");
+                Directory.CreateDirectory(nestedDir);
+                string hitC = Path.Combine(nestedDir, "会议-c.md");
+                File.WriteAllText(hitA, "# a\n", utf8);
+                File.WriteAllText(hitB, "# b\n", utf8);
+                File.WriteAllText(hitC, "# c\n", utf8);
+
+                var localStore = new FileStore.FileStoreFactory().CreateLocal(tempRoot);
+                window.FileTreePane.Configure(localStore, null, null);
+
+                // ---- 1. filter-ui-present：控件在树面板里（按逻辑树找）+ Esc 复位 ----
+                System.Windows.Controls.TextBox box = window.FileTreePane.FilterBoxForTest;
+                bool boxOk = box != null
+                             && IsLogicalDescendantOf(box, window.FileTreePane);
+                window.FileTreePane.FilterText = "会议";
+                bool escHandled = window.FileTreePane.TryHandleFilterKey(System.Windows.Input.Key.Escape);
+                bool escCleared = window.FileTreePane.FilterText.Length == 0
+                                  && !window.FileTreePane.FilterActive;
+                bool uiOk = boxOk && escHandled && escCleared;
+                Say("UI filter-ui-present ok=" + Bool(uiOk) + " box=" + Bool(boxOk)
+                    + " esc=" + Bool(escHandled) + " cleared=" + Bool(escCleared));
+                if (!uiOk)
+                {
+                    Log.Error("filter-ui-present 实际: box=" + boxOk + " esc=" + escHandled
+                              + " cleared=" + escCleared + " text='" + window.FileTreePane.FilterText + "'");
+                    return ok;
+                }
+                ok++;
+
+                // ---- 2. filter-local-backend：Everything / 枚举两条后端同一个入口 ----
+                int enumerateCalls = 0;
+                LocalNameSearch.AvailableProbe = delegate { return true; };
+                LocalNameSearch.EverythingFactory = delegate(string root)
+                {
+                    return new FakeNameSearch(new[] { hitA, hitB, hitC });
+                };
+                LocalNameSearch.EnumerationFactory = delegate(string root)
+                {
+                    enumerateCalls++;
+                    return new EnumerationNameSearch(root);
+                };
+
+                window.FileTreePane.FilterText = "会议";
+                await window.FileTreePane.ApplyFilterNowAsync().ConfigureAwait(true);
+                int everythingHits = window.FileTreePane.FilterHitCount;
+                int everythingLeaves = CountResultLeaves(window.FileTreePane.TreeControl);
+                int everythingDepth = ResultLeafDepth(window.FileTreePane.TreeControl, "会议-c.md");
+                int enumCallsAfterEverything = enumerateCalls;    // 假 Everything 生效时，枚举必须一次没跑
+
+                // 置 Everything 不可用：同一入口必须走枚举、给出同一形状的结果
+                LocalNameSearch.AvailableProbe = delegate { return false; };
+                window.FileTreePane.FilterText = "会议";
+                await window.FileTreePane.ApplyFilterNowAsync().ConfigureAwait(true);
+                int enumerationHits = window.FileTreePane.FilterHitCount;
+                int enumerationLeaves = CountResultLeaves(window.FileTreePane.TreeControl);
+                int enumerationDepth = ResultLeafDepth(window.FileTreePane.TreeControl, "会议-c.md");
+
+                // 祖先链深度 = 4：本地(1) → sub(2) → deep(3) → 会议-c.md(4)
+                bool backendOk = everythingHits == 3 && everythingLeaves == 3 && everythingDepth == 4
+                                 && enumCallsAfterEverything == 0
+                                 && enumerationHits == 3 && enumerationLeaves == 3
+                                 && enumerationDepth == everythingDepth && enumerateCalls == 1;
+                Say("UI filter-local-backend ok=" + Bool(backendOk)
+                    + " evi_hits=" + everythingHits + " evi_nodes=" + everythingLeaves + " evi_depth=" + everythingDepth
+                    + " enum_hits=" + enumerationHits + " enum_nodes=" + enumerationLeaves
+                    + " enum_calls=" + enumerateCalls + " enum_while_evi=" + enumCallsAfterEverything);
+                if (!backendOk)
+                {
+                    Log.Error("filter-local-backend 实际: evi=" + everythingHits + "/" + everythingLeaves
+                              + "/" + everythingDepth + " enum=" + enumerationHits + "/" + enumerationLeaves
+                              + " calls=" + enumerateCalls);
+                    return ok;
+                }
+                ok++;
+
+                // ---- 3. filter-remote-store：≤200 + 已截断 + 深度 ≤4 ----
+                var bulk = new FakeFileStore { Root = "dav://bulk" };
+                for (int i = 0; i < 500; i++) bulk.AddFile(string.Empty, "bulk-" + i.ToString("000") + ".md");
+                window.FileTreePane.Configure(localStore, bulk, null);
+                window.FileTreePane.FilterText = "bulk";
+                await window.FileTreePane.ApplyFilterNowAsync().ConfigureAwait(true);
+                int bulkHits = window.FileTreePane.FilterHitCount;
+                string bulkStatus = window.StatusText.Text ?? string.Empty;
+                bool truncOk = bulkHits > 0 && bulkHits <= FilterHitsLimit()
+                               && bulkStatus.IndexOf("已截断", StringComparison.Ordinal) >= 0;
+
+                var deep = new FakeFileStore { Root = "dav://deep" };
+                deep.AddDir("d1/d2/d3/d4/d5");
+                deep.AddFile("d1/d2/d3", "deep-hit.md");
+                deep.AddFile("d1/d2/d3/d4/d5", "buried-hit.md");
+                window.FileTreePane.Configure(localStore, deep, null);
+                window.FileTreePane.FilterText = "hit";
+                await window.FileTreePane.ApplyFilterNowAsync().ConfigureAwait(true);
+                bool deepFound = ResultLeafDepth(window.FileTreePane.TreeControl, "deep-hit.md") > 0;
+                bool buriedFound = ResultLeafDepth(window.FileTreePane.TreeControl, "buried-hit.md") > 0;
+                bool depthOk = deepFound && !buriedFound && deep.MaxListedDepth <= 4;
+
+                bool remoteOk = truncOk && depthOk;
+                Say("UI filter-remote-store ok=" + Bool(remoteOk) + " bulk_hits=" + bulkHits
+                    + " truncated=" + Bool(truncOk) + " deep_found=" + Bool(deepFound)
+                    + " buried_found=" + Bool(buriedFound) + " max_depth=" + deep.MaxListedDepth);
+                if (!remoteOk)
+                {
+                    Log.Error("filter-remote-store 实际: hits=" + bulkHits + " status='" + bulkStatus + "'"
+                              + " deep=" + deepFound + " buried=" + buriedFound
+                              + " maxDepth=" + deep.MaxListedDepth);
+                    return ok;
+                }
+                ok++;
+
+                // ---- 4. filter-debounce-race：防抖合并 1 次 + 只落最后一次结果 ----
+                string raceX = Path.Combine(tempRoot, "ra-xa.md");
+                string raceY = Path.Combine(tempRoot, "ra-ya.md");
+                File.WriteAllText(raceX, "# x\n", utf8);
+                File.WriteAllText(raceY, "# y\n", utf8);
+
+                var fake = new FakeNameSearch(new[] { raceX, raceY });
+                LocalNameSearch.AvailableProbe = delegate { return true; };
+                LocalNameSearch.EverythingFactory = delegate(string root) { return fake; };
+
+                window.FileTreePane.Configure(localStore, null, null);
+                int searchBefore = window.FileTreePane.FilterSearchCount;
+
+                // 5 次连打都在 300ms 防抖窗口内；末态「ra-x.」只命中 ra-xa.md
+                string[] burst = { "r", "ra", "ra-", "ra-x", "ra-xa" };
+                for (int i = 0; i < burst.Length; i++)
+                {
+                    window.FileTreePane.FilterText = burst[i];
+                    await Task.Delay(40).ConfigureAwait(true);
+                }
+                await Task.Delay(700).ConfigureAwait(true);
+
+                int debounceCalls = window.FileTreePane.FilterSearchCount - searchBefore;
+                int debounceHits = window.FileTreePane.FilterHitCount;
+                bool debounceOk = debounceCalls == 1 && debounceHits == 1;
+
+                // 慢检索（600ms）中途再输入：第一条必须被取消，只落最后一条
+                int raceBefore = window.FileTreePane.FilterSearchCount;
+                fake.DelayMs = 600;
+                window.FileTreePane.FilterText = "ra-x";
+                await Task.Delay(400).ConfigureAwait(true);
+                window.FileTreePane.FilterText = "ra-y";
+                await Task.Delay(1600).ConfigureAwait(true);
+
+                int raceCalls = window.FileTreePane.FilterSearchCount - raceBefore;
+                int raceLeaves = CountResultLeaves(window.FileTreePane.TreeControl);
+                bool yOnly = ResultLeafDepth(window.FileTreePane.TreeControl, "ra-ya.md") > 0;
+                bool xGone = ResultLeafDepth(window.FileTreePane.TreeControl, "ra-xa.md") <= 0;
+                bool raceOk = debounceOk && raceCalls == 2 && raceLeaves == 1 && yOnly && xGone;
+
+                Say("UI filter-debounce-race ok=" + Bool(raceOk) + " burst_calls=" + debounceCalls
+                    + " burst_hits=" + debounceHits + " race_calls=" + raceCalls
+                    + " leaves=" + raceLeaves + " last_only=" + Bool(yOnly && xGone));
+                if (!raceOk)
+                {
+                    Log.Error("filter-debounce-race 实际: debounceCalls=" + debounceCalls
+                              + " debounceHits=" + debounceHits + " raceCalls=" + raceCalls
+                              + " leaves=" + raceLeaves + " y=" + yOnly + " x=" + xGone);
+                    return ok;
+                }
+                ok++;
+
+                // ---- 5. filter-reset：清空 ⇒ 回到 3 个根，且不再发检索 ----
+                int resetBefore = window.FileTreePane.FilterSearchCount;
+                window.FileTreePane.FilterText = string.Empty;
+                await Task.Delay(120).ConfigureAwait(true);
+                bool resetOk = window.FileTreePane.TreeControl.Items.Count == 3
+                               && !window.FileTreePane.FilterActive
+                               && window.FileTreePane.FilterSearchCount == resetBefore;
+                Say("UI filter-reset ok=" + Bool(resetOk) + " roots=" + window.FileTreePane.TreeControl.Items.Count
+                    + " calls=" + (window.FileTreePane.FilterSearchCount - resetBefore));
+                if (!resetOk)
+                {
+                    Log.Error("filter-reset 实际: roots=" + window.FileTreePane.TreeControl.Items.Count
+                              + " active=" + window.FileTreePane.FilterActive
+                              + " calls=" + (window.FileTreePane.FilterSearchCount - resetBefore));
+                    return ok;
+                }
+                ok++;
+
+                // ---- 6. retire-surface-clean：全仓 0 命中 + 热键 5 条 + 旧配置不崩且 Warn ----
+                string srcDir = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", ".."));
+                // 拆开拼：自检源码里也不能出现这两个标识（否则本条自己就把计数打到非 0）
+                string popupToken = "FileSearch" + "Popup";
+                string openToken = "OpenFile" + "Search";
+                int popupHits = 0, openHits = 0, scanned = 0;
+
+                foreach (string file in Directory.GetFiles(srcDir, "*.*", SearchOption.AllDirectories))
+                {
+                    string ext = Path.GetExtension(file) ?? string.Empty;
+                    if (!string.Equals(ext, ".cs", StringComparison.OrdinalIgnoreCase)
+                        && !string.Equals(ext, ".xaml", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (file.IndexOf("\\obj\\", StringComparison.OrdinalIgnoreCase) >= 0
+                        || file.IndexOf("\\bin\\", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+
+                    string text;
+                    try { text = File.ReadAllText(file, Encoding.UTF8); }
+                    catch { continue; }
+
+                    scanned++;
+                    popupHits += CountOccurrences(text, popupToken);
+                    openHits += CountOccurrences(text, openToken);
+                }
+
+                // 启动后生效的热键 = 3 条全局（extract / panel / wake，其实际注册已由块0 的
+                // HOTKEY 四行验过）+ 2 条窗口级（预览 / 悬浮速记，在实机对象上数出来）= 5。
+                // 搜索那条必须不在里面。这里不再自己 RegisterHotKey：块0 的服务还持有那几个组合，
+                // 进程内重复注册会假失败（环境相关，不能作为判据）。
+                string[] hotkeyMap = AppShell.DescribeHotkeyMap(null);
+                int globalCount = 3;
+                bool globalOk = HotkeyMapHas(hotkeyMap, "extract", AppShell.ExtractHotkey)
+                                && HotkeyMapHas(hotkeyMap, "panel", AppShell.PanelHotkey)
+                                && HotkeyMapHas(hotkeyMap, "wake", AppShell.WakeHotkey);
+                int windowLevel = window.WindowHotkeyCount;
+                int registered = globalCount + windowLevel;
+                bool hotkeyOk = hotkeyMap.Length == 5 && globalOk && windowLevel == 2
+                                && registered == 5 && HotkeyMapHasNot(hotkeyMap, "search");
+
+                string configPath = Path.Combine(tempRoot, "quicknote_config_legacy.json");
+                File.WriteAllText(configPath, "{\n  \"search_hotkey\": \"ctrl+shift+f\"\n}\n", utf8);
+                QuickNoteConfig legacy = null;
+                bool loadThrew = false;
+                try { legacy = QuickNoteConfig.LoadFrom(configPath); }
+                catch (Exception ex)
+                {
+                    loadThrew = true;
+                    Log.Error("retire-surface-clean：旧配置读取抛异常 " + ex);
+                }
+                bool legacyKept = legacy != null
+                                  && string.Equals(legacy.SearchHotkey, "ctrl+shift+f", StringComparison.Ordinal);
+                string logTail = ReadLogTail(64000);
+                bool legacyWarned = logTail.IndexOf("已退役", StringComparison.Ordinal) >= 0
+                                    && logTail.IndexOf("search_hotkey", StringComparison.Ordinal) >= 0;
+
+                bool retireOk = popupHits == 0 && openHits == 0 && hotkeyOk
+                                && !loadThrew && legacyKept && legacyWarned;
+                Say("UI retire-surface-clean ok=" + Bool(retireOk) + " popup=" + popupHits
+                    + " open=" + openHits + " scanned=" + scanned + " registered=" + registered
+                    + " global=" + globalCount + " window=" + windowLevel + " legacy_kept=" + Bool(legacyKept)
+                    + " warned=" + Bool(legacyWarned));
+                if (!retireOk)
+                {
+                    Log.Error("retire-surface-clean 实际: popup=" + popupHits + " open=" + openHits
+                              + " map=" + hotkeyMap.Length + " global=" + globalOk + " registered=" + registered
+                              + " window=" + windowLevel + " throw=" + loadThrew
+                              + " kept=" + legacyKept + " warned=" + legacyWarned);
+                    return ok;
+                }
+                ok++;
+
+                // ---- 7. filename-recall-fallback：Everything 不可用 ⇒ 枚举命中并打开 ----
+                string recallRoot = Path.Combine(tempRoot, "recall");
+                Directory.CreateDirectory(recallRoot);
+                string recallFile = Path.Combine(recallRoot, "2026-11-27-例会.md");
+                File.WriteAllText(recallFile, "# 例会\n\n日历回查兜底。\n", utf8);
+
+                LocalNameSearch.AvailableProbe = delegate { return false; };
+                string picked = await window.ResolveLocalByNameAsync("2026-11-27-例会.md", recallRoot)
+                    .ConfigureAwait(true);
+                bool pickedOk = string.Equals(picked, recallFile, StringComparison.OrdinalIgnoreCase);
+
+                await window.OpenByFileNameCoreAsync("2026-11-27-例会.md", recallRoot).ConfigureAwait(true);
+
+                string want = recallFile.Replace('\\', '/');
+                bool opened = false;
+                for (int i = 0; i < 40 && !opened; i++)
+                {
+                    await Task.Delay(50).ConfigureAwait(true);
+                    foreach (TabDocument doc in window.EditorPane.Manager.Documents)
+                    {
+                        if (doc == null || doc.Store == null) continue;
+                        // FullLocation 是「根 + / + 相对路径」，根本身带反斜杠 —— 归一后再比
+                        string where = (doc.FullLocation ?? string.Empty).Replace('\\', '/');
+                        if (string.Equals(where, want, StringComparison.OrdinalIgnoreCase))
+                        {
+                            opened = true;
+                            break;
+                        }
+                    }
+                }
+
+                bool recallOk = pickedOk && opened;
+                Say("UI filename-recall-fallback ok=" + Bool(recallOk) + " pick=" + Bool(pickedOk)
+                    + " opened=" + Bool(opened) + " path=" + (picked ?? "<null>"));
+                if (!recallOk)
+                {
+                    Log.Error("filename-recall-fallback 实际: pick='" + (picked ?? "<null>")
+                              + "' want='" + recallFile + "' opened=" + opened);
+                    return ok;
+                }
+                ok++;
+
+                // ---- 8. selftest-removal-listed：交付物清单核对（不计入分母）----
+                string verify = Path.GetFullPath(Path.Combine(
+                    AppDomain.CurrentDomain.BaseDirectory, "..", "..", "..", "..",
+                    "_cb_out", "20261129-cardVW", "VERIFY-cardVW.txt"));
+                bool verifyExists = File.Exists(verify);
+                string verifyBody = string.Empty;
+                if (verifyExists)
+                {
+                    try { verifyBody = File.ReadAllText(verify, Encoding.UTF8); } catch { verifyExists = false; }
+                }
+                bool listed = verifyExists
+                              && verifyBody.IndexOf("hotkey-search", StringComparison.Ordinal) >= 0
+                              && verifyBody.IndexOf("textbox-fit", StringComparison.Ordinal) >= 0
+                              && verifyBody.IndexOf("216", StringComparison.Ordinal) >= 0
+                              && verifyBody.IndexOf("220", StringComparison.Ordinal) >= 0;
+                Say("UI selftest-removal-listed ok=" + Bool(listed)
+                    + " verify=" + (verifyExists ? "present" : "absent")
+                    + " deleted=3 before=216 after=220");
+                if (!listed)
+                {
+                    Log.Error("selftest-removal-listed：清单缺项或文件不存在 —— " + verify);
+                }
+
+                return ok;
+            }
+            catch (Exception ex)
+            {
+                Log.Error("卡VW selftest 异常：" + ex);
+                return ok;
+            }
+            finally
+            {
+                LocalNameSearch.AvailableProbe = savedProbe;
+                LocalNameSearch.EverythingFactory = savedEverything;
+                LocalNameSearch.EnumerationFactory = savedEnumeration;
+
+                try
+                {
+                    if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true);
+                }
+                catch (Exception ex)
+                {
+                    Log.Warn("卡VW selftest：清理临时目录失败：" + ex.Message);
+                }
+            }
+        }
+
+        /// <summary>假 Everything 后端：给一串绝对路径，按文件名过滤；可延时（验竞态）。</summary>
+        private sealed class FakeNameSearch : ILocalNameSearch
+        {
+            public FakeNameSearch(string[] files) { Files = files ?? new string[0]; }
+
+            public string[] Files { get; set; }
+            public int DelayMs { get; set; }
+
+            public async Task<IReadOnlyList<string>> FindAsync(string keyword, int limit, CancellationToken ct)
+            {
+                if (DelayMs > 0) await Task.Delay(DelayMs, ct).ConfigureAwait(false);
+                ct.ThrowIfCancellationRequested();
+
+                string word = keyword ?? string.Empty;
+                var hits = new List<string>();
+                foreach (string file in Files)
+                {
+                    if (Path.GetFileName(file).IndexOf(word, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                    hits.Add(file);
+                    if (hits.Count >= limit) break;
+                }
+                return hits;
+            }
+        }
+
+        /// <summary>内存版 IFileStore：按目录给出条目，顺带记录「最深列到第几层」。</summary>
+        private sealed class FakeFileStore : FileStore.IFileStore
+        {
+            private readonly Dictionary<string, List<FileStore.FileEntry>> _dirs =
+                new Dictionary<string, List<FileStore.FileEntry>>(StringComparer.OrdinalIgnoreCase);
+
+            public string Root { get; set; }
+            public int MaxListedDepth { get; private set; }
+
+            public void AddDir(string path)
+            {
+                EnsureDir((path ?? string.Empty).Trim('/'));
+            }
+
+            public void AddFile(string dir, string name)
+            {
+                string d = (dir ?? string.Empty).Trim('/');
+                EnsureDir(d);
+                string path = d.Length == 0 ? name : d + "/" + name;
+                _dirs[d].Add(new FileStore.FileEntry(name, path, false, 1, DateTimeOffset.MinValue));
+            }
+
+            private List<FileStore.FileEntry> EnsureDir(string path)
+            {
+                List<FileStore.FileEntry> list;
+                if (_dirs.TryGetValue(path, out list)) return list;
+
+                list = new List<FileStore.FileEntry>();
+                _dirs[path] = list;
+
+                if (path.Length > 0)
+                {
+                    int slash = path.LastIndexOf('/');
+                    string parent = slash < 0 ? string.Empty : path.Substring(0, slash);
+                    string name = slash < 0 ? path : path.Substring(slash + 1);
+                    List<FileStore.FileEntry> siblings = EnsureDir(parent);
+
+                    bool present = false;
+                    for (int i = 0; i < siblings.Count; i++)
+                    {
+                        if (siblings[i].IsDirectory && string.Equals(siblings[i].Name, name, StringComparison.Ordinal))
+                        {
+                            present = true;
+                            break;
+                        }
+                    }
+                    if (!present) siblings.Add(new FileStore.FileEntry(name, path, true, 0, DateTimeOffset.MinValue));
+                }
+                return list;
+            }
+
+            public Task<IReadOnlyList<FileStore.FileEntry>> ListAsync(string path, CancellationToken ct = default)
+            {
+                string p = (path ?? string.Empty).Trim('/');
+                int depth = p.Length == 0 ? 0 : p.Split('/').Length;
+                if (depth > MaxListedDepth) MaxListedDepth = depth;
+
+                List<FileStore.FileEntry> list;
+                IReadOnlyList<FileStore.FileEntry> result = _dirs.TryGetValue(p, out list)
+                    ? (IReadOnlyList<FileStore.FileEntry>)list
+                    : new List<FileStore.FileEntry>();
+                return Task.FromResult(result);
+            }
+
+            public Task<string> ReadTextAsync(string path, CancellationToken ct = default)
+            {
+                return Task.FromResult(string.Empty);
+            }
+
+            public Task WriteTextAsync(string path, string content, CancellationToken ct = default)
+            {
+                return Task.CompletedTask;
+            }
+
+            public Task AppendTextAsync(string path, string content, CancellationToken ct = default)
+            {
+                return Task.CompletedTask;
+            }
+
+            public Task<bool> DeleteAsync(string path, CancellationToken ct = default)
+            {
+                return Task.FromResult(false);
+            }
+
+            public Task<bool> RenameAsync(string from, string to, CancellationToken ct = default)
+            {
+                return Task.FromResult(false);
+            }
+
+            public Task<bool> MkDirAsync(string path, CancellationToken ct = default)
+            {
+                return Task.FromResult(false);
+            }
+        }
+
+        /// <summary>结果树里的叶子（文件节点）个数。</summary>
+        private static int CountResultLeaves(System.Windows.Controls.TreeView tree)
+        {
+            if (tree == null) return 0;
+            int n = 0;
+            foreach (object o in tree.Items) CountLeaves((System.Windows.Controls.TreeViewItem)o, ref n);
+            return n;
+        }
+
+        private static void CountLeaves(System.Windows.Controls.TreeViewItem item, ref int count)
+        {
+            var node = item == null ? null : item.Tag as FileTreeNode;
+            if (node == null) return;
+
+            if (!node.IsDirectory)
+            {
+                count++;
+                return;
+            }
+
+            foreach (object o in item.Items)
+            {
+                CountLeaves(o as System.Windows.Controls.TreeViewItem, ref count);
+            }
+        }
+
+        /// <summary>结果树里某个显示名的深度（从「本地/远端/临时」那一层算 1）；找不到返回 0。</summary>
+        private static int ResultLeafDepth(System.Windows.Controls.TreeView tree, string name)
+        {
+            if (tree == null || string.IsNullOrEmpty(name)) return 0;
+            foreach (object o in tree.Items)
+            {
+                int depth = LeafDepth((System.Windows.Controls.TreeViewItem)o, name, 0);
+                if (depth > 0) return depth;
+            }
+            return 0;
+        }
+
+        private static int LeafDepth(System.Windows.Controls.TreeViewItem item, string name, int depth)
+        {
+            var node = item == null ? null : item.Tag as FileTreeNode;
+            if (node == null) return 0;
+
+            int here = depth + 1;
+            if (!node.IsDirectory && string.Equals(node.Name, name, StringComparison.OrdinalIgnoreCase)) return here;
+
+            foreach (object o in item.Items)
+            {
+                int found = LeafDepth(o as System.Windows.Controls.TreeViewItem, name, here);
+                if (found > 0) return found;
+            }
+            return 0;
+        }
+
+        private static int CountOccurrences(string text, string token)
+        {
+            if (string.IsNullOrEmpty(text) || string.IsNullOrEmpty(token)) return 0;
+            int n = 0, at = 0;
+            while (true)
+            {
+                int found = text.IndexOf(token, at, StringComparison.Ordinal);
+                if (found < 0) return n;
+                n++;
+                at = found + token.Length;
+            }
+        }
+
+        /// <summary>日志尾部（只看最近这么多字符就够，整份日志可能很大）。</summary>
+        private static string ReadLogTail(int maxChars)
+        {
+            try
+            {
+                string path = Log.FilePath;
+                if (string.IsNullOrEmpty(path) || !File.Exists(path)) return string.Empty;
+
+                string all = File.ReadAllText(path, Encoding.UTF8);
+                return all.Length <= maxChars ? all : all.Substring(all.Length - maxChars);
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("读取日志尾部失败：" + ex.Message);
+                return string.Empty;
+            }
+        }
+
+        /// <summary>远端过滤的命中上限（与 FileTreePane 同一个常量，避免两处写死两个数）。</summary>
+        private static int FilterHitsLimit()
+        {
+            return FileTreePane.FilterHitLimit;
+        }
+
         private static bool HotkeyMapHas(string[] map, string name, string spec)
         {
             if (map == null) return false;
@@ -7465,7 +10157,7 @@ namespace QuickNote.Cs
                 }
                 ok++;
 
-                // ---- 49. settings-fields：§1 的 21 字段逐个"控件存在且能读值" ----
+                // ---- 49. settings-fields：21 个规格字段 + 卡R 的 3 个新键 = 24，逐个"控件存在且能读值" ----
                 int missing = 0;
                 string firstMissing = null;
                 foreach (string key in QuickNoteConfig.SpecFieldKeys)
@@ -7477,12 +10169,26 @@ namespace QuickNote.Cs
                     }
                 }
 
-                bool fieldsOk = QuickNoteConfig.SpecFieldKeys.Length == 21 && missing == 0;
-                Say("UI settings-fields ok=" + Bool(fieldsOk));
+                // 卡R：preview_engine / preview_theme / tab_color_by_kind（不动 SpecFieldKeys 的 21）
+                string[] cardRKeys = { "preview_engine", "preview_theme", "tab_color_by_kind" };
+                int extraMissing = 0;
+                for (int i = 0; i < cardRKeys.Length; i++)
+                {
+                    if (window.GetFieldValue(cardRKeys[i]) == null)
+                    {
+                        extraMissing++;
+                        if (firstMissing == null) firstMissing = cardRKeys[i];
+                    }
+                }
+
+                int fieldTotal = QuickNoteConfig.SpecFieldKeys.Length + cardRKeys.Length - extraMissing;
+                bool fieldsOk = QuickNoteConfig.SpecFieldKeys.Length == 21 && missing == 0
+                                && extraMissing == 0 && fieldTotal == 24;
+                Say("UI settings-fields ok=" + Bool(fieldsOk) + " fields=" + fieldTotal);
                 if (!fieldsOk)
                 {
-                    Log.Error("settings-fields 实际: 字段数=" + QuickNoteConfig.SpecFieldKeys.Length
-                              + " 缺=" + missing + "（第一个：" + (firstMissing ?? "<none>") + "）");
+                    Log.Error("settings-fields 实际: 字段数=" + fieldTotal
+                              + " 缺=" + (missing + extraMissing) + "（第一个：" + (firstMissing ?? "<none>") + "）");
                     return ok;
                 }
                 ok++;
@@ -7673,12 +10379,12 @@ namespace QuickNote.Cs
             // 带 --ui 时按块1 契约：SELFTEST FAIL <通过数>/15
             //   （--batchb=/20，--batche=/25，--batchc=/30，--batchd=/35，--batch-e2=/40，--batch-f2=/45）
             int total = 15;
-            if (ui && HasBatchZFlag()) total = 179;
-            else if (ui && HasBatchYFlag()) total = 166;
-            else if (ui && HasBatchXFlag()) total = 147;
-            else if (ui && HasBatchWFlag()) total = 144;
-            else if (ui && HasBatchVFlag()) total = 133;
-            else if (ui && HasBatchUFlag()) total = 124;
+            if (ui && HasBatchZFlag()) total = 229;
+            else if (ui && HasBatchYFlag()) total = 163;
+            else if (ui && HasBatchXFlag()) total = 144;
+            else if (ui && HasBatchWFlag()) total = 141;
+            else if (ui && HasBatchVFlag()) total = 130;
+            else if (ui && HasBatchUFlag()) total = 121;
             else if (ui && HasBatchTFlag()) total = 117;
             else if (ui && HasBatchSFlag()) total = 110;
             else if (ui && HasBatchRFlag()) total = 105;

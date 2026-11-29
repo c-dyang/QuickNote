@@ -1,69 +1,69 @@
 <Page x:Class="QuickNote.Cs.Views.SettingsPages.AppendPage"
       xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
       xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-      Title="追加摘录"
+      xmlns:c="clr-namespace:QuickNote.Cs.Views.Controls"
+      Title="追加"
       Background="Transparent"
       FontFamily="Microsoft YaHei UI, Segoe UI"
       UseLayoutRounding="True">
-    <!-- 2026-11-28：补滚动容器（此前全页唯一没有 ScrollViewer 的页面，超长内容直接看不全） -->
     <Page.Resources>
-        <!-- 2026-11-28：页面内所有 TextBlock 默认用主题前景色（否则深色下标签是黑字，看不见） -->
         <Style TargetType="TextBlock">
             <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
         </Style>
     </Page.Resources>
     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-    <Grid Margin="24,20,24,20" IsSharedSizeScope="True">
-        <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="Auto" MinWidth="120" SharedSizeGroup="SettingsLabel" />
-            <ColumnDefinition Width="*" />
-            <ColumnDefinition Width="Auto" />
-        </Grid.ColumnDefinitions>
-        <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="160" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="*" />
-        </Grid.RowDefinitions>
+        <StackPanel Margin="24,20,24,28">
 
-        <TextBlock Grid.Row="0" Grid.ColumnSpan="3" Text="追加摘录"
-                   FontSize="18" FontWeight="SemiBold" Margin="0,0,0,16" />
+            <Border Background="{DynamicResource ControlFillColorDefaultBrush}"
+                    BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
+                    BorderThickness="1" CornerRadius="6" Padding="16,2,16,2" Margin="0,0,0,14">
+                <StackPanel>
+                    <TextBlock Text="追加目标" FontSize="14" FontWeight="SemiBold" Margin="0,12,0,4" />
+                    <c:SettingRow Title="目标列表" IsLast="True" Description="主界面右键文件 → 设为追加目标">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <Border BorderThickness="1" CornerRadius="4" Height="150"
+                                    BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
+                                    Background="{DynamicResource ControlFillColorDefaultBrush}">
+                                <ListBox x:Name="TargetsList" BorderThickness="0" Background="Transparent" Padding="2" />
+                            </Border>
+                            <Button Grid.Column="1" Content="删除选中" Width="84"
+                                    VerticalAlignment="Top" Margin="8,0,0,0" Click="OnDeleteTargetClick" />
+                        </Grid>
+                    </c:SettingRow>
+                </StackPanel>
+            </Border>
 
-        <TextBlock Grid.Row="1" Grid.ColumnSpan="3" Text="追加目标列表:"
-                   Margin="0,0,0,6" />
+            <Border Background="{DynamicResource ControlFillColorDefaultBrush}"
+                    BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
+                    BorderThickness="1" CornerRadius="6" Padding="16,2,16,2" Margin="0,0,0,14">
+                <StackPanel>
+                    <TextBlock Text="默认目标" FontSize="14" FontWeight="SemiBold" Margin="0,12,0,4" />
+                    <c:SettingRow Title="上次追加目标" IsLast="True">
+                        <ComboBox x:Name="AppendTargetBox" />
+                    </c:SettingRow>
+                </StackPanel>
+            </Border>
 
-        <!-- 2026-11-28：列表补外框（此前只有一块底色，看不出边界，跟输入框不是一套视觉语言） -->
-        <Border Grid.Row="2" Grid.ColumnSpan="2" Margin="0,0,8,8"
-                BorderThickness="1" CornerRadius="4"
-                BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
-                Background="{DynamicResource ControlFillColorDefaultBrush}">
-            <ListBox x:Name="TargetsList" BorderThickness="0" Background="Transparent" Padding="2" />
-        </Border>
-        <Button Grid.Row="2" Grid.Column="2" Content="删除选中" Width="84"
-                VerticalAlignment="Top" Margin="0,0,0,8" Click="OnDeleteTargetClick" />
+            <Border Background="{DynamicResource ControlFillColorDefaultBrush}"
+                    BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
+                    BorderThickness="1" CornerRadius="6" Padding="16,2,16,2" Margin="0,0,0,14">
+                <StackPanel>
+                    <TextBlock Text="分割线模板" FontSize="14" FontWeight="SemiBold" Margin="0,12,0,4" />
+                    <c:SettingRow Title="模板" Description="必须含 %content% 或 %meta%" IsLast="True">
+                        <TextBox x:Name="TemplateBox" Height="96" AcceptsReturn="True" TextWrapping="NoWrap"
+                                 VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
+                                 FontFamily="Consolas, Microsoft YaHei UI" />
+                    </c:SettingRow>
+                    <TextBlock FontSize="12" TextWrapping="Wrap" Margin="0,10,0,12"
+                               Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                               Text="%date% 日期　%time% 时间　%datetime% 日期+时间　%meta% 来源块　%source% 来源进程名　%title% 窗口标题　%url% 来源网址　%content% 正文内容" />
+                </StackPanel>
+            </Border>
 
-        <TextBlock Grid.Row="3" Grid.ColumnSpan="3" Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextWrapping="Wrap"
-                   Margin="0,0,0,12"
-                   Text="添加入口在主界面：文件树右键文件 → 设为追加目标。" />
-
-        <TextBlock Grid.Row="4" Grid.Column="0" Text="上次追加目标:"
-                   VerticalAlignment="Center" Margin="0,0,8,10" />
-        <ComboBox x:Name="AppendTargetBox" Grid.Row="4" Grid.Column="1" Grid.ColumnSpan="2"
-                  Margin="0,0,0,10" />
-
-        <TextBlock Grid.Row="5" Grid.ColumnSpan="3" Text="追加分割线模板:"
-                   Margin="0,0,0,6" />
-        <TextBox x:Name="TemplateBox" Grid.Row="6" Grid.ColumnSpan="3"
-                 Height="96" AcceptsReturn="True" TextWrapping="NoWrap"
-                 VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
-                 FontFamily="Consolas, Microsoft YaHei UI" Margin="0,0,0,8" />
-
-        <TextBlock Grid.Row="7" Grid.ColumnSpan="3" Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextWrapping="Wrap"
-                   Text="%date% 日期  %time% 时间  %datetime% 日期+时间&#x0a;%meta% 来源块  %source% 来源进程名  %title% 窗口标题  %url% 来源网址  %content% 正文内容" />
-    </Grid>
+        </StackPanel>
     </ScrollViewer>
 </Page>

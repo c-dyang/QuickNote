@@ -1,72 +1,46 @@
 <Page x:Class="QuickNote.Cs.Views.SettingsPages.HotkeyPage"
       xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
       xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+      xmlns:c="clr-namespace:QuickNote.Cs.Views.Controls"
       xmlns:views="clr-namespace:QuickNote.Cs.Views"
       Title="热键"
       Background="Transparent"
       FontFamily="Microsoft YaHei UI, Segoe UI"
       UseLayoutRounding="True">
     <Page.Resources>
-        <!-- 2026-11-28：页面内所有 TextBlock 默认用主题前景色（否则深色下标签是黑字，看不见） -->
         <Style TargetType="TextBlock">
             <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
         </Style>
     </Page.Resources>
     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-        <Grid Margin="24,20,24,20" IsSharedSizeScope="True">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto" MinWidth="120" SharedSizeGroup="SettingsLabel" />
-                <ColumnDefinition Width="*" />
-            </Grid.ColumnDefinitions>
-            <Grid.RowDefinitions>
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="*" />
-            </Grid.RowDefinitions>
+        <StackPanel Margin="24,20,24,28">
 
-            <TextBlock Grid.Row="0" Grid.ColumnSpan="2" Text="热键"
-                       FontSize="18" FontWeight="SemiBold" Margin="0,0,0,16" />
+            <Border Background="{DynamicResource ControlFillColorDefaultBrush}"
+                    BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
+                    BorderThickness="1" CornerRadius="6" Padding="16,2,16,2" Margin="0,0,0,14">
+                <StackPanel>
+                    <TextBlock Text="全局热键" FontSize="14" FontWeight="SemiBold" Margin="0,12,0,4" />
+                    <c:SettingRow Title="摘录">
+                        <views:HotkeyEntry x:Name="ExtractEntry" HorizontalAlignment="Left" />
+                    </c:SettingRow>
+                    <c:SettingRow Title="日历面板">
+                        <views:HotkeyEntry x:Name="PanelHotkeyEntry" HorizontalAlignment="Left" />
+                    </c:SettingRow>
+                    <c:SettingRow Title="唤醒窗口">
+                        <views:HotkeyEntry x:Name="WakeEntry" HorizontalAlignment="Left" />
+                    </c:SettingRow>
+                    <c:SettingRow Title="预览">
+                        <views:HotkeyEntry x:Name="PreviewEntry" HorizontalAlignment="Left" />
+                    </c:SettingRow>
+                    <c:SettingRow Title="悬浮置顶" IsLast="True">
+                        <views:HotkeyEntry x:Name="FloatEntry" HorizontalAlignment="Left" />
+                    </c:SettingRow>
+                    <TextBlock FontSize="12" TextWrapping="Wrap" Margin="0,10,0,12"
+                               Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                               Text="点击输入框直接按组合键收录，退格清空；留空 = 禁用。五个热键不得互相重复，且必须含 Ctrl/Alt/Shift/Win 中至少一个修饰键。热键修改需要重新注册，保存后下次启动生效。" />
+                </StackPanel>
+            </Border>
 
-            <TextBlock Grid.Row="1" Grid.Column="0" Text="全局摘录热键:"
-                       VerticalAlignment="Center" Margin="0,0,8,12" />
-            <views:HotkeyEntry x:Name="ExtractEntry" Grid.Row="1" Grid.Column="1"
-                               HorizontalAlignment="Left" Margin="0,0,0,12" />
-
-            <!-- panel_hotkey：日历面板热键（C# 侧扩展字段；留空 = 禁用该热键，旧配置文件缺字段时用默认 ctrl+alt+c） -->
-            <TextBlock Grid.Row="2" Grid.Column="0" Text="日历面板热键:"
-                       VerticalAlignment="Center" Margin="0,0,8,12" />
-            <views:HotkeyEntry x:Name="PanelHotkeyEntry" Grid.Row="2" Grid.Column="1"
-                               HorizontalAlignment="Left" Margin="0,0,0,12" />
-
-            <TextBlock Grid.Row="3" Grid.Column="0" Text="唤醒窗口热键:"
-                       VerticalAlignment="Center" Margin="0,0,8,12" />
-            <views:HotkeyEntry x:Name="WakeEntry" Grid.Row="3" Grid.Column="1"
-                               HorizontalAlignment="Left" Margin="0,0,0,12" />
-
-            <TextBlock Grid.Row="4" Grid.Column="0" Text="预览快捷键:"
-                       VerticalAlignment="Center" Margin="0,0,8,12" />
-            <views:HotkeyEntry x:Name="PreviewEntry" Grid.Row="4" Grid.Column="1"
-                               HorizontalAlignment="Left" Margin="0,0,0,12" />
-
-            <TextBlock Grid.Row="5" Grid.Column="0" Text="悬浮置顶:"
-                       VerticalAlignment="Center" Margin="0,0,8,12" />
-            <views:HotkeyEntry x:Name="FloatEntry" Grid.Row="5" Grid.Column="1"
-                               HorizontalAlignment="Left" Margin="0,0,0,12" />
-
-            <!-- 卡K1 §1：search_hotkey（文件搜索 / Everything）。缺键或留空都回落默认 ctrl+shift+f -->
-            <TextBlock Grid.Row="6" Grid.Column="0" Text="文件搜索:"
-                       VerticalAlignment="Center" Margin="0,0,8,12" />
-            <views:HotkeyEntry x:Name="SearchEntry" Grid.Row="6" Grid.Column="1"
-                               HorizontalAlignment="Left" Margin="0,0,0,12" />
-
-            <TextBlock Grid.Row="7" Grid.ColumnSpan="2" Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextWrapping="Wrap"
-                       Margin="0,8,0,0"
-                       Text="点击输入框直接按组合键收录，退格清空；留空 = 禁用（文件搜索留空则回落 ctrl+shift+f）。&#x0a;六个热键不得互相重复，且必须含 Ctrl/Alt/Shift/Win 中至少一个修饰键。&#x0a;热键修改需要重新注册，保存后将在下次启动生效。" />
-        </Grid>
+        </StackPanel>
     </ScrollViewer>
 </Page>

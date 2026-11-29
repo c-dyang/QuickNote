@@ -7,7 +7,6 @@ using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using CalDavService;
 using FileStore;
-using Microsoft.Web.WebView2.Core;
 
 namespace QuickNote.Cs.Services
 {
@@ -30,15 +29,20 @@ namespace QuickNote.Cs.Services
     }
 
     /// <summary>
-    /// 日历面板的 HTTP 后端（卡P）。面板是 <c>NavigateToString</c> 加载的，没有真正的 HTTP 服务，
-    /// 所以两个端点靠 WebView2 的 <see cref="CoreWebView2.WebResourceRequested"/> 拦下来就地应答：
+    /// 日历面板的后端（卡P）。原来是「WebView2 拦截 /api/panel/* 就地应答」，面板改原生绘制后
+    /// **HTTP 外壳已经不需要** —— 现在它只剩两块活的用途：
+    ///   ① <see cref="TryResolveSourceForPanel"/>：给原生日历视图挑数据源（本地 md / 远端）；
+    ///   ② <see cref="HandleCore"/>：纯函数入口，/api/panel/* 的语义在 selftest 里仍逐条断言。
     ///
     ///   GET  /api/panel/bootstrap?from=YYYY-MM-DD&amp;to=YYYY-MM-DD
     ///   POST /api/panel/event   {calendarId, summary, date, allDay, start}
+    ///   POST /api/panel/bind    {date, kind, path?, url?, label?}   （卡P-bindings）
+    ///   POST /api/panel/unbind  {date, path?, url?}                 （卡P-bindings）
+    ///   POST /api/panel/daily-note {date}                           （卡P-bindings）
     ///
     /// 设计要点：
-    ///   · <see cref="HandleCore"/> 是**纯入口**（不碰 WebView2、不碰 UI 线程），selftest 直接调它；
-    ///     真正的浏览器接线在 <see cref="Attach"/> 里，只有薄薄一层转发。
+    ///   · <see cref="HandleCore"/> 是**纯入口**（不碰 UI 线程、不碰任何浏览器对象），selftest 直接调它；
+    ///     卡S 把 WebView2 那层薄转发（Attach/OnWebResourceRequested/CreateResponse）整段删掉了。
     ///   · journal_dir 为空 ⇒ 一律 <c>configured:false</c> + hint，**不建目录、不写文件**（默认关闭）。
     ///   · 卡P3：<c>journal_backend</c> 选 <c>local</c>（默认，本地 store）或 <c>webdav</c>（远端 store）；
     ///     选 webdav 但 url/user/root 缺一 ⇒ 也是 <c>configured:false</c> + 专门 hint，**不回落本地**。
@@ -51,11 +55,8 @@ namespace QuickNote.Cs.Services
         /// <summary>2026-11-28：面板里点事件要「跳到对应 md」——宿主（AppShell）接这个回调打开文件。</summary>
         public Action<string> OpenMdRequested { get; set; }
 
-        /// <summary>面板页的虚拟 origin。panel.html 里的 &lt;base href&gt; 必须和它一致。</summary>
+        /// <summary>面板页的虚拟 origin（历史遗留：原 WebView2 拦截用的 URL 前缀，现在只作链接拼装基准）。</summary>
         internal const string PanelOrigin = "https://quicknote.invalid";
-
-        /// <summary>WebView2 的拦截模式（只拦面板这一个端点的路径）。</summary>
-        internal const string FilterPattern = PanelOrigin + "/api/panel/*";
 
         internal const string UnconfiguredHint = "日历后端未配置：到 设置 → 本地 填 journal_dir";
 
@@ -64,6 +65,12 @@ namespace QuickNote.Cs.Services
 
         /// <summary>卡T：calendar_backend=caldav 但 url/user/password 缺一 —— configured:false + 这句。</summary>
         internal const string CalendarUnconfiguredHint = "calendar_backend=caldav，但 CalDAV 未配置（设置 → 本地）";
+
+        /// <summary>
+        /// 卡P-bindings：journal_source=caldav 但 CalDAV 三键缺一 —— configured:false + 这句。
+        /// 与"配齐了但还没实现"必须分开报：前者是用户没配，后者是架构还没做，混成一句会误导。
+        /// </summary>
+        internal const string JournalCalDavUnconfiguredHint = "journal_source=caldav，但 CalDAV 未配置（设置 → 本地）";
 
         /// <summary>
         /// 卡N：calendar_backend=local + calendar_location=webdav，但 webdav 的 url/user/root 缺一。
@@ -177,8 +184,6 @@ namespace QuickNote.Cs.Services
         // 而设置窗改的是 EditorWindow 自己那份并写盘 —— 两份实例不同步，于是「设置里 CalDAV 明明拉到了 7 个日历，
         // 面板却回落到 webdav.*（63505）报『日历不存在: bfkrxg』」。改成每次用时现取当前配置。
         private readonly Func<QuickNoteConfig> _configSource;
-        private CoreWebView2 _core;
-        private bool _attached;
 
         /// <summary>兼容入口：传固定实例（自检/单测用），内部包成一个常量取值函数。</summary>
         public PanelApiBridge(QuickNoteConfig config)
@@ -260,6 +265,25 @@ namespace QuickNote.Cs.Services
                     return HandleOpenRequest(body, uri.Query);
                 }
 
+                // 卡P-bindings：一天绑多个 md 的读写端点（事件来源与绑定并列、互不覆盖）
+                if (path.EndsWith("/api/panel/bind", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (verb != "POST") return Error(405, "该端点只接受 POST");
+                    return HandleBind(body);
+                }
+
+                if (path.EndsWith("/api/panel/unbind", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (verb != "POST") return Error(405, "该端点只接受 POST");
+                    return HandleUnbind(body);
+                }
+
+                if (path.EndsWith("/api/panel/daily-note", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (verb != "POST") return Error(405, "该端点只接受 POST");
+                    return await HandleDailyNoteAsync(body).ConfigureAwait(true);
+                }
+
                 return Error(404, "未知的面板端点：" + path);
             }
             catch (Exception ex)
@@ -294,9 +318,12 @@ namespace QuickNote.Cs.Services
                 if (error != null) return Error(200, error);
 
                 // 未配置（journal_dir 空 / webdav 缺键）：给前端 hint，绝不建目录
+                // 卡P-bindings：这里**不读** bindings.json（未配置场景要求它的 mtime 一个字节都不变），
+                // docs 给空对象保持响应形状稳定。
                 return Json(200,
                     "{\"ok\":true,\"configured\":false,\"today\":" + JsonString(today)
                     + ",\"events\":[],\"dots\":{},\"calendars\":[]"
+                    + ",\"docs\":{}"
                     + ",\"hint\":" + JsonString(hint ?? UnconfiguredHint) + "}");
             }
 
@@ -315,6 +342,11 @@ namespace QuickNote.Cs.Services
             try
             {
                 PanelQueryResult result = await source.ListAsync(from, to).ConfigureAwait(true);
+                if (result.Docs == null)
+                {
+                    // calendar_backend=none 时事件源不认绑定表 —— 由后端补，保证 docs 恒在。
+                    result.Docs = ReadDocs(from, to);
+                }
                 string payload = BuildBootstrapJson(today, result);
                 WriteBootstrapCache(fromText, toText, payload);
                 return Json(200, payload);
@@ -450,6 +482,10 @@ namespace QuickNote.Cs.Services
             string summary = ReadJsonString(body, "summary");
             string calendarId = ReadJsonString(body, "calendarId");
 
+            // 卡Q：时间段（可选）。缺省 = 全天（-1）；只给 startMin 时结束按 +60 兜底。
+            int startMin = ReadJsonInt(body, "startMin", EventTime.AllDayMinute);
+            int endMin = ReadJsonInt(body, "endMin", EventTime.AllDayMinute);
+
             if (string.IsNullOrWhiteSpace(summary))
             {
                 Log.Warn("面板加事件：summary 为空，拒绝");
@@ -465,10 +501,21 @@ namespace QuickNote.Cs.Services
 
             try
             {
-                string uid = await source.CreateAsync(date.Trim(), summary.Trim(), calendarId ?? "journal")
-                                           .ConfigureAwait(true);
+                string uid;
+                IPanelTimedEventSource timed = source as IPanelTimedEventSource;
+                if (timed != null)
+                {
+                    uid = await timed.CreateAsync(date.Trim(), summary.Trim(), calendarId ?? "journal",
+                                                  startMin, endMin).ConfigureAwait(true);
+                }
+                else
+                {
+                    // 纯 md 源：没有时间段概念，按全天（与卡P 行为逐字节一致）
+                    uid = await source.CreateAsync(date.Trim(), summary.Trim(), calendarId ?? "journal")
+                                       .ConfigureAwait(true);
+                }
                 Log.Info("面板加事件：成功 uid=" + uid + " date=" + date + " cal=" + (calendarId ?? "journal")
-                         + " summary=" + summary);
+                         + " startMin=" + startMin + " endMin=" + endMin + " summary=" + summary);
                 return Json(200, "{\"ok\":true,\"uid\":" + JsonString(uid) + "}");
             }
             catch (Exception ex)
@@ -476,6 +523,278 @@ namespace QuickNote.Cs.Services
                 Log.Error("面板加事件：写盘失败 —— " + ex);
                 return Error(200, "写入失败：" + ex.Message);
             }
+        }
+
+        // ============================================================
+        // 卡P-bindings：一天绑多个 md（data\bindings.json）
+        //
+        //   POST /api/panel/bind        {date, kind, path?, url?, label?} → {ok:true, count}
+        //   POST /api/panel/unbind      {date, path?, url?}               → {ok:true, removed}
+        //   POST /api/panel/daily-note  {date}                            → {ok:true, path}
+        //
+        // 未配置（journal_dir 空 / backend 缺键）⇒ {ok:false} + hint，**一个字节都不写 bindings.json**。
+        // ============================================================
+
+        /// <summary>当前配置的绑定表。<c>DataDir</c> 与 quicknote_config.json 同目录（默认 &lt;exe&gt;\data）。</summary>
+        private DayBindingStore BindingsStore()
+        {
+            QuickNoteConfig cfg = Cfg;
+            if (cfg == null) return null;
+            string dataDir = cfg.DataDir;
+            return string.IsNullOrEmpty(dataDir) ? null : new DayBindingStore(dataDir);
+        }
+
+        /// <summary>读 [from,to] 的 docs（只读，不建文件）。</summary>
+        private Dictionary<string, List<DayDoc>> ReadDocs(DateTime from, DateTime to)
+        {
+            var empty = new Dictionary<string, List<DayDoc>>(StringComparer.Ordinal);
+            DayBindingStore store = BindingsStore();
+            return store == null ? empty : store.ReadRange(from, to);
+        }
+
+        /// <summary>卡Q：journal_naming=day 时 md 文件名是 <c>&lt;date&gt;.md</c>（决定事件指向哪个 md）。</summary>
+        private bool IsDayNaming()
+        {
+            return string.Equals(QuickNoteConfig.NormalizeJournalNaming(Cfg == null ? null : Cfg.JournalNaming),
+                                 "day", StringComparison.Ordinal);
+        }
+
+        /// <summary>
+        /// 由当前 WebDAV 配置拼绝对链接（url + root + 相对路径）；缺键返回 null（不写假链接）。
+        /// 卡Q：一律走 <see cref="DayBindingStore.MakeEventUrl"/> —— 与写进日历事件的是同一个构造点。
+        /// </summary>
+        private string BuildWebDavUrl(string relativePath)
+        {
+            return EventUrl(relativePath);
+        }
+
+        /// <summary>卡Q：当前配置下的绝对链接前缀（含 dav 根；解析不出来时是 null）。</summary>
+        internal string LinkBase
+        {
+            get { return ResolveLinkBase(Cfg); }
+        }
+
+        /// <summary>卡Q：store 相对路径 → 写进日历事件的完整绝对 URL（单点构造）。</summary>
+        internal string EventUrl(string relativePath)
+        {
+            return DayBindingStore.MakeEventUrl(LinkBase, relativePath);
+        }
+
+        /// <summary>
+        /// 卡Q：静态版本（编辑器「绑定到日期」与端点共用同一个构造点）。
+        /// </summary>
+        internal static string EventUrlFor(QuickNoteConfig config, string relativePath)
+        {
+            return DayBindingStore.MakeEventUrl(ResolveLinkBase(config), relativePath);
+        }
+
+        /// <summary>
+        /// 链接前缀：**只认 <c>calendar_link_base</c>**（CalDAV/WebDAV 各自独立，互不推导）。
+        /// 没填 ⇒ 返回 null ⇒ 事件不写链接（宁可空着，不借 WebDAV 地址），
+        /// 因为群晖这类服务 CalDAV 与 WebDAV 端口不同，借用一定错。
+        /// </summary>
+        internal static string ResolveLinkBase(QuickNoteConfig config)
+        {
+            if (config == null) return null;
+
+            string root = (config.WebDavRoot ?? string.Empty).Trim();
+
+            string explicitBase = (config.CalendarLinkBase ?? string.Empty).Trim();
+            if (explicitBase.Length == 0) return null;
+
+            return DayBindingStore.ComposeLinkBase(explicitBase, root);
+        }
+
+        private PanelApiResponse HandleBind(string body)
+        {
+            DateTime day;
+            string date = ReadJsonString(body, "date");
+            if (!MdJournalSource.TryParseDate(date, out day))
+            {
+                return Error(200, "date 必须是 yyyy-MM-dd：" + (date ?? "<null>"));
+            }
+
+            string kindRaw = ReadJsonString(body, "kind");
+            string kind = DayDoc.NormalizeKind(kindRaw);
+            if (kind == null)
+            {
+                return Error(200, "kind 只接受 local / dav / url：" + (kindRaw ?? "<null>"));
+            }
+
+            string path = (ReadJsonString(body, "path") ?? string.Empty).Trim();
+            string url = (ReadJsonString(body, "url") ?? string.Empty).Trim();
+            string label = (ReadJsonString(body, "label") ?? string.Empty).Trim();
+
+            if (kind == DayDoc.KindUrl)
+            {
+                if (url.Length == 0) return Error(200, "kind=url 需要 url");
+                path = string.Empty;
+            }
+            else
+            {
+                if (path.Length == 0) return Error(200, "kind=" + kind + " 需要 path");
+                if (kind == DayDoc.KindDav)
+                {
+                    // 没显式给 url 就用 calendar_link_base 拼；两者都没有 ⇒ 只存 path（url 留空）
+                    // —— 事件链接前缀独立配置，绝不借 WebDAV 地址充数。
+                    url = url.Length > 0 ? url : BuildWebDavUrl(path);
+                    if (url != null && url.Length > 0 && url.IndexOf("://", StringComparison.Ordinal) < 0)
+                    {
+                        return Error(200, "kind=dav 的 url 必须是完整绝对地址：" + url);
+                    }
+                }
+                else
+                {
+                    url = string.Empty;
+                }
+            }
+
+            IPanelEventSource ignored;
+            IFileStore store;
+            string error, hint;
+            if (!TryResolveMdSource(out ignored, out store, out error, out hint))
+            {
+                Log.Warn("面板绑定：未配置，未写 bindings.json —— " + (error ?? hint ?? UnconfiguredHint));
+                return Error(200, error ?? hint ?? UnconfiguredHint);
+            }
+
+            DayBindingStore bindings = BindingsStore();
+            if (bindings == null) return Error(500, "数据目录不可用（data）");
+
+            var doc = new DayDoc
+            {
+                Kind = kind,
+                Path = path.Length == 0 ? null : path,
+                Url = url.Length == 0 ? null : url,
+                Label = label.Length == 0 ? null : label
+            };
+
+            int count;
+            try
+            {
+                count = bindings.Bind(date.Trim(), doc);
+            }
+            catch (Exception ex)
+            {
+                Log.Error("面板绑定：写入失败 " + bindings.FilePath + "：" + ex);
+                return Error(500, "绑定失败：" + ex.Message);
+            }
+
+            Log.Info("面板绑定：date=" + date + " kind=" + kind + " path=" + (doc.Path ?? "-")
+                     + " url=" + (doc.Url ?? "-") + " count=" + count);
+            return Json(200, "{\"ok\":true,\"count\":" + count.ToString(CultureInfo.InvariantCulture) + "}");
+        }
+
+        private PanelApiResponse HandleUnbind(string body)
+        {
+            DateTime day;
+            string date = ReadJsonString(body, "date");
+            if (!MdJournalSource.TryParseDate(date, out day))
+            {
+                return Error(200, "date 必须是 yyyy-MM-dd：" + (date ?? "<null>"));
+            }
+
+            string path = (ReadJsonString(body, "path") ?? string.Empty).Trim();
+            string url = (ReadJsonString(body, "url") ?? string.Empty).Trim();
+            if (path.Length == 0 && url.Length == 0)
+            {
+                return Error(200, "path 或 url 至少给一个");
+            }
+
+            IPanelEventSource ignored;
+            IFileStore store;
+            string error, hint;
+            if (!TryResolveMdSource(out ignored, out store, out error, out hint))
+            {
+                Log.Warn("面板解绑：未配置，未写 bindings.json —— " + (error ?? hint ?? UnconfiguredHint));
+                return Error(200, error ?? hint ?? UnconfiguredHint);
+            }
+
+            DayBindingStore bindings = BindingsStore();
+            if (bindings == null) return Error(500, "数据目录不可用（data）");
+
+            int removed;
+            try
+            {
+                removed = bindings.Unbind(date.Trim(), path.Length == 0 ? null : path,
+                                          url.Length == 0 ? null : url);
+            }
+            catch (Exception ex)
+            {
+                Log.Error("面板解绑：写入失败 " + bindings.FilePath + "：" + ex);
+                return Error(500, "解绑失败：" + ex.Message);
+            }
+
+            Log.Info("面板解绑：date=" + date + " path=" + (path.Length == 0 ? "-" : path)
+                     + " url=" + (url.Length == 0 ? "-" : url) + " removed=" + removed);
+            return Json(200, "{\"ok\":true,\"removed\":" + removed.ToString(CultureInfo.InvariantCulture) + "}");
+        }
+
+        /// <summary>
+        /// 「一天一篇日记 md」：生成 <c>&lt;journal_dir&gt;/&lt;date&gt;.md</c>（已存在直接复用），
+        /// 并自动 bind 到这一天。生成走 <see cref="DailyNoteService"/>（复用 config.template 渲染器）。
+        /// </summary>
+        private async Task<PanelApiResponse> HandleDailyNoteAsync(string body)
+        {
+            DateTime day;
+            string date = ReadJsonString(body, "date");
+            if (!MdJournalSource.TryParseDate(date, out day))
+            {
+                return Error(200, "date 必须是 yyyy-MM-dd：" + (date ?? "<null>"));
+            }
+
+            IPanelEventSource ignored;
+            IFileStore store;
+            string error, hint;
+            if (!TryResolveMdSource(out ignored, out store, out error, out hint))
+            {
+                Log.Warn("面板日记：未配置，未写 bindings.json —— " + (error ?? hint ?? UnconfiguredHint));
+                return Error(200, error ?? hint ?? UnconfiguredHint);
+            }
+
+            DayBindingStore bindings = BindingsStore();
+            if (bindings == null) return Error(500, "数据目录不可用（data）");
+
+            string journalDir = MdJournalSource.NormalizeDir(Cfg.JournalDir);
+            string dayText = date.Trim();
+
+            DailyNoteResult note;
+            try
+            {
+                note = await DailyNoteService.EnsureAsync(store, journalDir, dayText, Cfg.Template, day)
+                                            .ConfigureAwait(true);
+            }
+            catch (Exception ex)
+            {
+                Log.Error("面板日记：生成失败 date=" + dayText + " dir=" + journalDir + "：" + ex);
+                return Error(200, "生成失败：" + ex.Message);
+            }
+
+            string backend = (Cfg.JournalBackend ?? MdJournalSource.BackendLocal).Trim().ToLowerInvariant();
+            bool dav = backend == MdJournalSource.BackendWebDav;
+
+            var doc = new DayDoc
+            {
+                Kind = dav ? DayDoc.KindDav : DayDoc.KindLocal,
+                Path = note.Path,
+                Url = dav ? BuildWebDavUrl(note.Path) : null,
+                Label = DayDoc.DefaultLabel(dav ? DayDoc.KindDav : DayDoc.KindLocal, note.Path, null)
+            };
+
+            try
+            {
+                int count = bindings.Bind(dayText, doc);
+                Log.Info("面板日记：date=" + dayText + " path=" + note.Path
+                         + " created=" + note.Created + " count=" + count);
+            }
+            catch (Exception ex)
+            {
+                // 文件已生成、绑定失败：返回 ok 不现实（面板要跳这个文件），报错但文件保留
+                Log.Error("面板日记：文件已生成但绑定失败 " + note.Path + "：" + ex);
+                return Error(500, "日记已生成但绑定失败：" + ex.Message);
+            }
+
+            return Json(200, "{\"ok\":true,\"path\":" + JsonString(note.Path) + "}");
         }
 
         // ============================================================
@@ -525,6 +844,25 @@ namespace QuickNote.Cs.Services
 
             if (kind == "caldav")
             {
+                // 卡P-bindings：caldav 当**事件来源**还没实现；但"没配"必须回 configured:false + hint，
+                // 不能和"配了但没做"混成一句 —— 前者用户可以自己修，后者只能等架构定稿。
+                // 两种都不回落本地 / md（历史明令），也都不碰 bindings.json。
+                string calUrl = (Cfg.CalDavUrl ?? string.Empty).Trim();
+                string calUser = (Cfg.CalDavUser ?? string.Empty).Trim();
+                string calPassword = Cfg.CalDavPassword ?? string.Empty;
+                if (calUrl.Length == 0 || calUser.Length == 0 || calPassword.Length == 0)
+                {
+                    calUrl = (Cfg.WebDavUrl ?? string.Empty).Trim();
+                    calUser = (Cfg.WebDavUser ?? string.Empty).Trim();
+                    calPassword = Cfg.WebDavPassword ?? string.Empty;
+                }
+
+                if (calUrl.Length == 0 || calUser.Length == 0 || calPassword.Length == 0)
+                {
+                    hint = JournalCalDavUnconfiguredHint;
+                    return false;
+                }
+
                 error = "journal_source=caldav 未实现（架构 A 待定，本卡只做 md）";
                 return false;
             }
@@ -635,8 +973,12 @@ namespace QuickNote.Cs.Services
                              + " calendar=" + localCalendarId);
                 }
 
-                source = new PanelCalendarSource(local, localCalendarId, md,
-                                                 delegate { return local != null; }, store, dir);
+                var mergedLocal = new PanelCalendarSource(local, localCalendarId, md,
+                                                          delegate { return local != null; }, store, dir);
+                mergedLocal.Bindings = BindingsStore();   // 卡P-bindings：docs 与 events 并列
+                mergedLocal.LinkBase = LinkBase;          // 卡Q：事件 DESCRIPTION 的绝对链接前缀
+                mergedLocal.DayMode = IsDayNaming();      // 卡Q：事件指向哪个 md（event / day 口径）
+                source = mergedLocal;
                 return true;
             }
 
@@ -683,7 +1025,11 @@ namespace QuickNote.Cs.Services
                     return false;
                 }
 
-                source = new PanelCalendarSource(cal, calendarId, md, delegate { return true; }, store, dir);
+                var mergedCalDav = new PanelCalendarSource(cal, calendarId, md, delegate { return true; }, store, dir);
+                mergedCalDav.Bindings = BindingsStore();   // 卡P-bindings：docs 与 events 并列
+                mergedCalDav.LinkBase = LinkBase;          // 卡Q：事件 DESCRIPTION 的绝对链接前缀
+                mergedCalDav.DayMode = IsDayNaming();      // 卡Q：事件指向哪个 md（event / day 口径）
+                source = mergedCalDav;
                 // 口令一个字节都不落盘：日志只到 url / user / 日历 id
                 Log.Info("面板后端：calendar_backend=caldav(" + (caldavOwn ? "caldav.*" : "webdav.*回落") + ") url=" + url + " user=" + user
                          + " calendar=" + (calendarId.Length == 0 ? "journal" : calendarId));
@@ -758,7 +1104,7 @@ namespace QuickNote.Cs.Services
         // JSON（手写，够用就好：不引 JSON 库，net48 上少一层依赖）
         // ============================================================
 
-        private static string BuildBootstrapJson(string today, PanelQueryResult result)
+        private string BuildBootstrapJson(string today, PanelQueryResult result)
         {
             var sb = new StringBuilder();
             sb.Append("{\"ok\":true,\"configured\":").Append(result.Configured ? "true" : "false");
@@ -774,7 +1120,10 @@ namespace QuickNote.Cs.Services
                   .Append(",\"summary\":").Append(JsonString(e.Summary))
                   .Append(",\"date\":").Append(JsonString(e.Date))
                   .Append(",\"allDay\":").Append(e.AllDay ? "true" : "false")
-                  .Append(",\"start\":").Append(JsonString(e.Start));
+                  .Append(",\"start\":").Append(JsonString(e.Start))
+                  // 卡Q：当天分钟制（-1 = 全天）。旧字段 start/allDay 原样保留，前端可继续只认它们。
+                  .Append(",\"startMin\":").Append(e.StartMin.ToString(CultureInfo.InvariantCulture))
+                  .Append(",\"endMin\":").Append(e.EndMin.ToString(CultureInfo.InvariantCulture));
                 // 卡T：只有日历层参与时才带 binding（calendar_backend=none 时 JSON 与卡P/P3 逐字节一致）
                 string binding = e.Binding;
                 if (binding != null) sb.Append(",\"binding\":").Append(JsonString(binding));
@@ -802,9 +1151,107 @@ namespace QuickNote.Cs.Services
                   .Append(",\"name\":").Append(JsonString(c.Name))
                   .Append('}');
             }
-            sb.Append("]}");
+            sb.Append(']');
+
+            // 卡P-bindings：docs 与 events 并列（旧字段一个不动，新字段追加在最后）
+            AppendDocsJson(sb, result.Docs);
+            sb.Append('}');
 
             return sb.ToString();
+        }
+
+        /// <summary>
+        /// <c>"docs": {"日期": [{kind, path?, url?, label}]}</c>。
+        /// <c>dav</c> 条目的 url 在这里**按当前配置重建**（配置变了立即生效，不改写文件）。
+        /// 顺便按天算一次日期级状态（has-docs / docs-missing / no-docs）写进日志 ——
+        /// 这是 <see cref="PimBinding.ClassifyDay"/> 的唯一消费者，也是下一张渲染卡的取数口。
+        /// </summary>
+        private void AppendDocsJson(StringBuilder sb, Dictionary<string, List<DayDoc>> docs)
+        {
+            sb.Append(",\"docs\":{");
+            if (docs != null && docs.Count > 0)
+            {
+                var dates = new List<string>(docs.Keys);
+                dates.Sort(StringComparer.Ordinal);
+
+                bool firstDate = true;
+                for (int i = 0; i < dates.Count; i++)
+                {
+                    List<DayDoc> list = docs[dates[i]];
+                    if (list == null || list.Count == 0) continue;
+
+                    if (!firstDate) sb.Append(',');
+                    firstDate = false;
+
+                    sb.Append(JsonString(dates[i])).Append(":[");
+                    for (int j = 0; j < list.Count; j++)
+                    {
+                        if (j > 0) sb.Append(',');
+                        AppendDocJson(sb, list[j]);
+                    }
+                    sb.Append(']');
+
+                    LogDocsState(dates[i], list);
+                }
+            }
+            sb.Append('}');
+        }
+
+        private void AppendDocJson(StringBuilder sb, DayDoc doc)
+        {
+            string kind = DayDoc.NormalizeKind(doc.Kind) ?? DayDoc.KindLocal;
+            sb.Append("{\"kind\":").Append(JsonString(kind));
+
+            if (!string.IsNullOrEmpty(doc.Path))
+            {
+                sb.Append(",\"path\":").Append(JsonString(doc.Path));
+            }
+
+            string url = doc.Url;
+            if (kind == DayDoc.KindDav)
+            {
+                string rebuilt = BuildWebDavUrl(doc.Path);
+                if (rebuilt != null) url = rebuilt;
+            }
+            if (!string.IsNullOrEmpty(url))
+            {
+                sb.Append(",\"url\":").Append(JsonString(url));
+            }
+
+            string label = string.IsNullOrEmpty(doc.Label)
+                ? DayDoc.DefaultLabel(kind, doc.Path, url)
+                : doc.Label;
+            sb.Append(",\"label\":").Append(JsonString(label)).Append('}');
+        }
+
+        /// <summary>日期级状态：local docs 按 local_root 验存在；dav / url 不做存在性校验（不做网络探测）。</summary>
+        private void LogDocsState(string date, List<DayDoc> docs)
+        {
+            string localRoot = Cfg == null ? null : Cfg.LocalRoot;
+            int existing = 0;
+
+            for (int i = 0; i < docs.Count; i++)
+            {
+                DayDoc doc = docs[i];
+                if (DayDoc.NormalizeKind(doc.Kind) != DayDoc.KindLocal)
+                {
+                    existing++;   // 远端 / 外部链接：不计入 missing
+                    continue;
+                }
+                if (string.IsNullOrEmpty(localRoot) || string.IsNullOrEmpty(doc.Path)) continue;
+
+                try
+                {
+                    if (File.Exists(Path.Combine(localRoot, doc.Path.Replace('/', Path.DirectorySeparatorChar))))
+                    {
+                        existing++;
+                    }
+                }
+                catch (Exception) { }
+            }
+
+            BindingState state = PimBinding.ClassifyDay(docs.Count, existing);
+            Log.Info("面板 docs：" + date + " n=" + docs.Count + " state=" + PimBinding.TextOf(state));
         }
 
         private static PanelApiResponse Json(int status, string body)
@@ -885,6 +1332,22 @@ namespace QuickNote.Cs.Services
             return null;
         }
 
+        /// <summary>卡Q：从 JSON 文本里取一个整数字段（取不到 / 不是整数 ⇒ <paramref name="fallback"/>）。</summary>
+        internal static int ReadJsonInt(string json, string key, int fallback)
+        {
+            if (string.IsNullOrEmpty(json) || string.IsNullOrEmpty(key)) return fallback;
+
+            Match match = Regex.Match(json, "\"" + Regex.Escape(key) + "\"\\s*:\\s*(-?[0-9]+)");
+            if (!match.Success) return fallback;
+
+            int value;
+            if (!int.TryParse(match.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out value))
+            {
+                return fallback;
+            }
+            return value;
+        }
+
         internal static string UnescapeJson(string value)
         {
             if (string.IsNullOrEmpty(value)) return value ?? string.Empty;
@@ -953,117 +1416,8 @@ namespace QuickNote.Cs.Services
         {
             return DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         }
-
-        // ============================================================
-        // WebView2 接线（薄转发）
-        // ============================================================
-
-        /// <summary>把面板后端挂到 CoreWebView2。必须在面板导航之前调用。</summary>
-        public void Attach(CoreWebView2 core)
-        {
-            if (core == null)
-            {
-                Log.Info("面板后端：原生日历视图没有 WebView2，跳过 bridge 挂载（正常，非错误）");
-                return;
-            }
-            if (_attached && ReferenceEquals(_core, core)) return;
-
-            try
-            {
-                _core = core;
-                core.AddWebResourceRequestedFilter(FilterPattern, CoreWebView2WebResourceContext.All);
-                core.WebResourceRequested += OnWebResourceRequested;
-                _attached = true;
-                Log.Info("面板后端已挂载：" + FilterPattern);
-            }
-            catch (Exception ex)
-            {
-                Log.Error("面板后端挂载失败：" + ex);
-            }
-        }
-
-        /// <summary>判断这条 URL 是不是面板后端（selftest 也用）。</summary>
-        internal static bool IsPanelApiUrl(string url)
-        {
-            if (string.IsNullOrEmpty(url)) return false;
-            return url.IndexOf("/api/panel/", StringComparison.OrdinalIgnoreCase) >= 0;
-        }
-
-        private async void OnWebResourceRequested(object sender, CoreWebView2WebResourceRequestedEventArgs e)
-        {
-            CoreWebView2Deferral deferral = null;
-            try
-            {
-                string url = e.Request == null ? null : e.Request.Uri;
-                if (!IsPanelApiUrl(url)) return;
-                if (_core == null) return;
-
-                deferral = e.GetDeferral();
-
-                string method = e.Request.Method ?? "GET";
-                string body = ReadRequestBody(e.Request.Content);
-                PanelApiResponse response = await HandleCore(method, url, body).ConfigureAwait(true);
-
-                e.Response = CreateResponse(response);
-            }
-            catch (Exception ex)
-            {
-                Log.Error("面板请求处理异常（回 500）：" + ex);
-                try
-                {
-                    e.Response = CreateResponse(Error(500, ex.Message));
-                }
-                catch (Exception inner)
-                {
-                    Log.Error("面板请求 500 兜底也失败：" + inner.Message);
-                }
-            }
-            finally
-            {
-                if (deferral != null)
-                {
-                    try { deferral.Complete(); } catch { }
-                }
-            }
-        }
-
-        private CoreWebView2WebResourceResponse CreateResponse(PanelApiResponse response)
-        {
-            var headers = new StringBuilder();
-            headers.Append("Content-Type: ").Append(response.ContentType).Append("\r\n");
-            headers.Append("Cache-Control: no-store\r\n");
-            // 面板页是 NavigateToString 的（origin=null），fetch 属于跨域 ⇒ 必须放行
-            headers.Append("Access-Control-Allow-Origin: *\r\n");
-            if (response.IsPreflight)
-            {
-                headers.Append("Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n");
-                headers.Append("Access-Control-Allow-Headers: content-type\r\n");
-                headers.Append("Access-Control-Max-Age: 600\r\n");
-            }
-
-            byte[] bytes = Encoding.UTF8.GetBytes(response.Body ?? string.Empty);
-            var stream = new MemoryStream(bytes, false);
-            return _core.Environment.CreateWebResourceResponse(
-                stream, response.StatusCode, response.ReasonPhrase, headers.ToString());
-        }
-
-        private static string ReadRequestBody(Stream content)
-        {
-            if (content == null) return null;
-
-            try
-            {
-                if (content.CanSeek) content.Position = 0;
-                using (var reader = new StreamReader(content, Encoding.UTF8, true, 1024, true))
-                {
-                    return reader.ReadToEnd();
-                }
-            }
-            catch (Exception ex)
-            {
-                Log.Warn("面板请求体读取失败：" + ex.Message);
-                return null;
-            }
-        }
+        // 卡S：WebView2 接线（Attach / OnWebResourceRequested / CreateResponse / ReadRequestBody）
+        // 已整段删除 —— 面板自 2026-11-28 起是 WPF 原生绘制，宿主永远传 null core，
+        // 挂不上任何请求拦截，只会在日志里留一条「跳过挂载」。HandleCore 仍是纯入口，selftest 直接调。
     }
 }

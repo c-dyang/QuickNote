@@ -1,10 +1,11 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -57,13 +58,13 @@ namespace QuickNote.Cs
             new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly object _pendingOpenGate = new object();
 
-        private FileSearchPopup _fileSearch;
-
         /// <summary>图片缓存（域 12）：懒建；预览面板与它共用一份 WebDAV 白名单口径。</summary>
         private RemoteImageCache _imageCache;
 
-        /// <summary>内嵌预览面板（批I）：懒建，收起即 Dispose 并置 null。</summary>
-        private PreviewPane _previewPane;
+        /// <summary>内嵌预览面板（批I）：懒建，收起即 Dispose 并置 null。
+        /// 卡R：类型收成 <see cref="IPreviewPane"/> —— 具体是 MdXaml（native）还是 WebView2（web）
+        /// 由配置 preview_engine 决定，宿主这段逻辑两边共用。</summary>
+        private IPreviewPane _previewPane;
 
         private double _previewWidth = DefaultPreviewWidth;
         private bool _previewWidthFromUser;
@@ -208,6 +209,12 @@ namespace QuickNote.Cs
             _openQueue = new OpenQueue();
             _openQueue.PathReceived += OpenPath;
 
+            // 卡S §2.2：把文件拖进窗口就打开（py 版有、C# 版一直缺）。
+            // 判定与入队全在静态方法里（selftest 直接调），事件只做转发。
+            AllowDrop = true;
+            DragOver += OnWindowDragOver;
+            Drop += OnWindowDrop;
+
             // 卡J D1-07：按配置里的 window_x/y/w/h 恢复位置，并做 margin=40 钳屏
             // （上次关在副屏/屏幕外时，本次启动必须可见）。必须在 Show 之前定下来。
             ApplyStartupGeometry();
@@ -256,14 +263,50 @@ namespace QuickNote.Cs
                 DeleteTempCacheRecord(tempKey);
             };
 
+            // 卡U §2.3：临时根三类并列 —— 活跃临时标签 / __unsaved_* 存档 / temp_cache 缓存
+            FileTreePane.UnsavedDir = EditorPane.Manager.DataDir;
+            FileTreePane.ScratchTabsSource = delegate
+            {
+                var list = new List<ScratchTabItem>();
+                foreach (TabDocument doc in EditorPane.Manager.Documents)
+                {
+                    if (doc == null || doc.IsDraft || !doc.IsScratch) continue;
+                    list.Add(new ScratchTabItem(doc.BaseHeader, doc.Editor != null && doc.Editor.IsDirty));
+                }
+                return list;
+            };
+            // 双击「(未保存)」= 切到那个标签（同名只取第一个，重名罕见且切错也是切回来）
+            FileTreePane.ScratchTabActivateRequested = delegate(string name)
+            {
+                foreach (TabDocument doc in EditorPane.Manager.Documents)
+                {
+                    if (doc == null || doc.IsDraft || !doc.IsScratch) continue;
+                    if (!string.Equals(doc.BaseHeader, name, StringComparison.Ordinal)) continue;
+                    EditorPane.Manager.Select(doc);
+                    SetStatus("已切到临时标签：" + name);
+                    return;
+                }
+                SetStatus("临时标签已不在了：" + name);
+            };
+            // 双击「[存档]」= 读成临时标签（不消费存档，删不删由用户右键决定）
+            FileTreePane.UnsavedArchiveOpenRequested = delegate(string fullPath)
+            {
+                try
+                {
+                    EditorPane.Manager.OpenUnsavedArchive(fullPath);
+                    RefreshTempTree();
+                }
+                catch (Exception ex)
+                {
+                    Log.Warn("EditorWindow：打开存档失败 " + fullPath + "：" + ex.Message);
+                    SetStatus("打开存档失败：" + ex.Message);
+                }
+            };
+
             // 卡L D6-14：临时条目双击 → Everything 命中后按绝对路径打开（本地/远端统一走 OpenPath）
             FileTreePane.TempEntryOpenRequested = delegate(string fullPath)
             {
                 OpenPath(fullPath);
-            };
-            FileTreePane.TempEntrySearchPopupRequested = delegate(string keyword)
-            {
-                OpenFileSearchPrefilled(keyword);
             };
 
             // B1/B2 的落盘根：与配置同目录（默认 <exe>\data），绝不能落到 local_root / WebDAV
@@ -284,15 +327,16 @@ namespace QuickNote.Cs
             {
                 ApplyFontSizeToDocuments();
                 RefreshEmptyState();      // 卡L D5-04：标签数变化即刷新空态引导
+                RefreshTempTree();        // 卡U §2.3：临时根的「活跃临时标签」跟着增删
             };
 
             // 加速键真绑定：InputGestureText 只管显示，这里才管按键。
             // F3 归「下一个」、Shift+F3 归「上一个」（域 11）；搜索条开关留在 Ctrl+F。
             InputBindings.Add(new KeyBinding(new ActionCommand(delegate { SearchPane.FindNext(); }), Key.F3, ModifierKeys.None));
             InputBindings.Add(new KeyBinding(new ActionCommand(delegate { SearchPane.FindPrev(); }), Key.F3, ModifierKeys.Shift));
-            RebuildWindowHotkeys();   // 预览 / 悬浮速记 / 查找文件：按配置建窗口级快捷键（可空=默认）
+            RebuildWindowHotkeys();   // 预览 / 悬浮速记：按配置建窗口级快捷键（可空=默认）
             InputBindings.Add(new KeyBinding(_commands.SearchCommand, Key.F, ModifierKeys.Control));
-            // 域 7：搜索**文件**的按键也走 RebuildWindowHotkeys（默认 Ctrl+Shift+F）
+            // 域 7：搜索**文件**的入口已改为树面板顶部过滤框（卡VW），不再占快捷键
 
             InputBindings.Add(new KeyBinding(new ActionCommand(OpenFileDialog), Key.O, ModifierKeys.Control));
             InputBindings.Add(new KeyBinding(new ActionCommand(delegate { Run(SaveCurrentAndRefreshPreviewAsync()); }),
@@ -303,8 +347,8 @@ namespace QuickNote.Cs
                 Key.W, ModifierKeys.Control));
             InputBindings.Add(new KeyBinding(new ActionCommand(NewScratchTab), Key.N, ModifierKeys.Control));
 
-            // 卡K1 §1 兜底：AvalonEdit 会把窗口级 InputBindings（上面那条 Ctrl+Shift+F）吞掉，
-            // 用户实测「按不了」。隧道阶段的 PreviewKeyDown 先于编辑器拿到按键，命中就自己处理。
+            // 卡U §2.1 兜底：AvalonEdit 会把窗口级 InputBindings 吞掉（Ctrl+W 用户实测「按不了」）。
+            // 隧道阶段的 PreviewKeyDown 先于编辑器拿到按键，命中就自己处理。
             PreviewKeyDown += OnWindowPreviewKeyDown;
 
             PaneSplitter.DragCompleted += delegate
@@ -773,10 +817,133 @@ namespace QuickNote.Cs
             get { return _commands; }
         }
 
-        /// <summary>外部打开队列（文件关联 / 第二实例 / selftest 喂路径）。</summary>
+        /// <summary>外部打开队列（文件关联 / 第二实例 / 拖拽打开 / selftest 喂路径）。</summary>
         public OpenQueue OpenQueue
         {
             get { return _openQueue; }
+        }
+
+        // ============================================================
+        // 卡S §2.2：拖拽打开
+        //
+        // 只做「认不认 + 入队」两件事，真正打开仍走 OpenQueue → OpenPath（外部打开链路），
+        // 所以拖进来和第 2 实例 / 文件关联打开是同一条路，不会有两套打开逻辑。
+        // 三个方法都是静态的，selftest 直接调，不需要真鼠标、不需要真 Drop 事件。
+        // ============================================================
+
+        /// <summary>拖拽默认认的扩展名（Shift 时放宽到任意文本文件）。</summary>
+        internal static readonly string[] DropTextExtensions = { ".md", ".markdown", ".txt" };
+
+        /// <summary>明显是二进制的扩展名 —— 即使按着 Shift 也不收（避免把 exe 当文本打开）。</summary>
+        private static readonly string[] DropBinaryExtensions =
+        {
+            ".exe", ".dll", ".sys", ".msi", ".bin", ".ico", ".png", ".jpg", ".jpeg", ".gif",
+            ".bmp", ".webp", ".zip", ".7z", ".rar", ".gz", ".mp3", ".mp4", ".mkv", ".avi",
+            ".pdf", ".lnk", ".iso", ".dat"
+        };
+
+        /// <summary>
+        /// 卡S：单个路径收不收。目录一律忽略（不做「加到树」）；
+        /// 白名单外 + 按住 Shift ⇒ 当文本文件收下；白名单外 + 没按 Shift ⇒ 拒。
+        /// 不抛异常（判定失败按「不收」处理并写 Warn，绝不把异常吞掉）。
+        /// </summary>
+        internal static bool CanDropPath(string path, bool shift)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return false;
+
+            try
+            {
+                if (Directory.Exists(path)) return false;
+                string ext = (Path.GetExtension(path) ?? string.Empty).ToLowerInvariant();
+                if (Array.IndexOf(DropBinaryExtensions, ext) >= 0) return false;
+                if (Array.IndexOf(DropTextExtensions, ext) >= 0) return true;
+                return shift;
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("拖拽打开：判定 " + path + " 失败（按不收处理）：" + ex.Message);
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// 卡S：按拖入顺序把可收的路径逐个丢进 <see cref="OpenQueue"/>。
+        /// 返回是否收了至少一个；<paramref name="enqueued"/> 是实际入队条数（多文件顺序保持）。
+        /// </summary>
+        internal static bool TryDropPaths(IEnumerable<string> paths, bool shift, OpenQueue queue, out int enqueued)
+        {
+            enqueued = 0;
+            if (queue == null || paths == null) return false;
+
+            foreach (string path in paths)
+            {
+                if (!CanDropPath(path, shift)) continue;
+
+                try
+                {
+                    queue.Enqueue(path);
+                    enqueued++;
+                }
+                catch (Exception ex)
+                {
+                    Log.Warn("拖拽打开：入队 " + path + " 失败：" + ex.Message);
+                    return enqueued > 0;
+                }
+            }
+
+            return enqueued > 0;
+        }
+
+        /// <summary>卡S：从拖拽数据里取文件列表（只认 FileDrop；取不到给空数组）。</summary>
+        internal static string[] ExtractDropPaths(IDataObject data)
+        {
+            try
+            {
+                if (data == null || !data.GetDataPresent(DataFormats.FileDrop)) return new string[0];
+                string[] files = data.GetData(DataFormats.FileDrop) as string[];
+                return files ?? new string[0];
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("拖拽打开：解析拖拽数据失败：" + ex.Message);
+                return new string[0];
+            }
+        }
+
+        /// <summary>卡S：DragOver 只回一个光标效果（能不能放），不做任何打开动作。</summary>
+        private void OnWindowDragOver(object sender, DragEventArgs e)
+        {
+            e.Handled = true;
+
+            bool shift = (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
+            bool any = false;
+            foreach (string path in ExtractDropPaths(e.Data))
+            {
+                if (!CanDropPath(path, shift)) continue;
+                any = true;
+                break;
+            }
+
+            e.Effects = any ? DragDropEffects.Copy : DragDropEffects.None;
+        }
+
+        /// <summary>卡S：Drop 只做转发（判定 + 入队交给静态方法）。</summary>
+        private void OnWindowDrop(object sender, DragEventArgs e)
+        {
+            e.Handled = true;
+
+            bool shift = (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
+            int enqueued;
+            if (TryDropPaths(ExtractDropPaths(e.Data), shift, _openQueue, out enqueued))
+            {
+                e.Effects = DragDropEffects.Copy;
+                SetStatus("拖入 " + enqueued + " 个文件，正在打开…");
+            }
+            else
+            {
+                e.Effects = DragDropEffects.None;
+                SetStatus("拖入的文件不支持打开（.md / .markdown / .txt，Shift 可放宽）");
+            }
         }
 
         /// <summary>启动时解析出的配置（后续批次接设置窗口时会复用）。</summary>
@@ -830,6 +997,8 @@ namespace QuickNote.Cs
                 {
                     EditorPane.Manager.MarkdownAutocomplete = _config.MdAutocomplete;
                     EditorPane.Manager.DraftCalculation = _config.DraftCalc;
+                    // 卡S §2.3：标签按类型配色（关掉 ⇒ 模板置空、回主题默认底色）
+                    EditorPane.Manager.TabColorByKind = _config.TabColorByKind;
                 }
             }
             catch (Exception ex)
@@ -1255,47 +1424,6 @@ namespace QuickNote.Cs
             }
         }
 
-        /// <summary>
-        /// 搜索文件（域 7）：打开 Everything 弹窗。重复触发只把已有弹窗拉到前面，不叠窗。
-        /// 弹窗里的「打开」回落到 <see cref="OpenPath"/> —— 即批C 的 TabManager 打开链路。
-        /// </summary>
-        public void OpenFileSearch()
-        {
-            if (_fileSearch != null)
-            {
-                try { _fileSearch.Activate(); } catch { }
-                return;
-            }
-
-            var popup = new FileSearchPopup(OpenPath);
-            if (IsVisible)
-            {
-                popup.Owner = this;
-            }
-            else
-            {
-                // 主窗藏在托盘时没有 Owner 可居中，退回屏幕居中（CenterOwner 无主窗会跑到左上角）
-                popup.WindowStartupLocation = WindowStartupLocation.CenterScreen;
-            }
-            popup.Closed += delegate { _fileSearch = null; };
-
-            _fileSearch = popup;
-            popup.Show();
-            Log.Info("EditorWindow：打开文件搜索弹窗（Everything）");
-        }
-
-        /// <summary>文件搜索弹窗是否开着（selftest 断言「热键真的把窗打开」）。</summary>
-        internal bool IsFileSearchOpen
-        {
-            get { return _fileSearch != null; }
-        }
-
-        /// <summary>selftest 收尾：关掉文件搜索弹窗，不留给后续批次。</summary>
-        internal void CloseFileSearchForTest()
-        {
-            try { if (_fileSearch != null) _fileSearch.Close(); } catch { }
-        }
-
         /// <summary>selftest 用：HWND 客户区尺寸（物理像素）。</summary>
         internal bool TryGetClientSizePx(out int width, out int height)
         {
@@ -1318,13 +1446,24 @@ namespace QuickNote.Cs
         }
 
         /// <summary>
-        /// 卡K1 §1：窗口级 PreviewKeyDown —— 只认「文件搜索」这一个组合键。
+        /// 卡U §2.1：窗口级 PreviewKeyDown —— Ctrl+W 兜底 + KeyGesture 表达不了的那几条。
         /// 命中才 Handled=true，其余按键原样放行（不抢 AvalonEdit 的 Ctrl+F/F3 等）。
+        /// 卡VW：文件搜索热键已退役（入口 = 树面板顶部过滤框），这里不再认任何搜索组合。
         /// </summary>
         private void OnWindowPreviewKeyDown(object sender, KeyEventArgs e)
         {
             // Alt 组合键在 WPF 里 Key==System，真实键在 SystemKey（与 HotkeyEntry 同口径）
             Key key = e.Key == Key.System ? e.SystemKey : e.Key;
+
+            // 卡U §2.1：Ctrl+W 是同一类问题 —— AvalonEdit 拿到焦点后，
+            // 窗口级 InputBindings 根本轮不到，用户按 Ctrl+W 没有任何反应（也就没有保存提示）。
+            // 隧道阶段先认这一条，命中就自己关当前标签；走的是与 KeyBinding 完全相同的 CloseCurrentAsync。
+            if (key == Key.W && Keyboard.Modifiers == ModifierKeys.Control)
+            {
+                e.Handled = true;
+                Run(EditorPane.Manager.CloseCurrentAsync());
+                return;
+            }
 
             // 先跑 KeyGesture 表达不了的那几条（如 Shift+F）
             for (int i = 0; i < _windowHotkeyFallbacks.Count; i++)
@@ -1337,38 +1476,6 @@ namespace QuickNote.Cs
                     return;
                 }
             }
-
-            if (!IsSearchHotkey(key, Keyboard.Modifiers)) return;
-
-            e.Handled = true;
-            OpenFileSearch();
-        }
-
-        /// <summary>当前配置（缺键/非法已由 <see cref="AppShell.ResolveSearchSpec"/> 归一）是否就是这个组合。</summary>
-        internal bool IsSearchHotkey(Key key, ModifierKeys modifiers)
-        {
-            string spec = AppShell.ResolveSearchSpec(_config == null ? null : _config.SearchHotkey);
-            return MatchesHotkeySpec(spec, key, modifiers);
-        }
-
-        /// <summary>
-        /// 把 "ctrl+shift+f" 与 WPF 的 (Key, ModifierKeys) 对齐比较。
-        /// 走与 RegisterHotKey 同一份 <see cref="Native.HotkeySpec"/> 解析，避免「注册的和窗口认的不是一套」。
-        /// </summary>
-        internal static bool MatchesHotkeySpec(string spec, Key key, ModifierKeys modifiers)
-        {
-            Native.HotkeySpec parsed;
-            string error;
-            if (!Native.HotkeySpec.TryParse(spec, out parsed, out error)) return false;
-
-            if ((uint)KeyInterop.VirtualKeyFromKey(key) != parsed.Vk) return false;
-
-            uint mods = 0;
-            if ((modifiers & ModifierKeys.Control) != 0) mods |= Native.HotkeySpec.MOD_CONTROL;
-            if ((modifiers & ModifierKeys.Alt) != 0) mods |= Native.HotkeySpec.MOD_ALT;
-            if ((modifiers & ModifierKeys.Shift) != 0) mods |= Native.HotkeySpec.MOD_SHIFT;
-            if ((modifiers & ModifierKeys.Windows) != 0) mods |= Native.HotkeySpec.MOD_WIN;
-            return mods == parsed.Modifiers;
         }
 
         /// <summary>预览面板是否展开（selftest 与状态栏口径）。</summary>
@@ -1378,7 +1485,7 @@ namespace QuickNote.Cs
         }
 
         /// <summary>当前预览面板（收起时为 null；selftest 拿它验 CoreReady / HTML / 释放）。</summary>
-        public PreviewPane CurrentPreviewPane
+        public IPreviewPane CurrentPreviewPane
         {
             get { return _previewPane; }
         }
@@ -1432,9 +1539,21 @@ namespace QuickNote.Cs
                         _imageCache.WebDavHost = HostOf(_config == null ? null : _config.WebDavUrl);
                     }
 
-                    var pane = new PreviewPane(_imageCache);
-            // 2026-11-28：配置 previewer_embed=true 时改走 preview.exe 子窗口（无 airspace 缩放问题）
-            pane.UseShellPreviewer = _config != null && _config.PreviewerEmbed;
+                    // 卡R §2.1：preview_engine = web 才建 WebView2 宿主；默认 native（MdXaml 留底）
+                    IPreviewPane pane;
+                    if (_config != null
+                        && string.Equals(QuickNoteConfig.NormalizePreviewEngine(_config.PreviewEngine),
+                                         "web", StringComparison.Ordinal))
+                    {
+                        pane = new PreviewPaneWeb(_config);
+                        Log.Info("EditorWindow：预览引擎 = web（WebView2 + CSS 主题）");
+                    }
+                    else
+                    {
+                        pane = new PreviewPane(_imageCache);
+                        // 2026-11-28：配置 previewer_embed=true 时改走 preview.exe 子窗口（无 airspace 缩放问题）
+                        pane.UseShellPreviewer = _config != null && _config.PreviewerEmbed;
+                    }
                     PreviewHost.Content = pane;
                     _previewPane = pane;
                     Log.Info("EditorWindow：预览面板已创建（懒建，第一次展开）");
@@ -1510,7 +1629,7 @@ namespace QuickNote.Cs
             PreviewColumn.Width = new GridLength(0);
             PreviewSplitterColumn.Width = new GridLength(0);
 
-            PreviewPane pane = _previewPane;
+            IPreviewPane pane = _previewPane;
             _previewPane = null;
             PreviewHost.Content = null;
             // 2026-11-28（用户纠正）：宿主也要清干净，并强制一轮布局 + 延后一次 GC，
@@ -1535,7 +1654,9 @@ namespace QuickNote.Cs
                 catch (Exception ex) { Log.Warn("EditorWindow：释放预览面板异常：" + ex.Message); }
             }
 
-            Log.Info("EditorWindow：预览面板已收起（WebView2 已释放）");
+            // 卡S：文案改对 —— 这里释放的是预览宿主（native = PreviewPane，web = PreviewPaneWeb），
+            // 不是 WebView2 那个早已不存在的对象。
+            Log.Info("EditorWindow：预览面板已收起（预览宿主 " + (pane == null ? "无" : pane.GetType().Name) + " 已释放）");
             SetStatus("预览已收起");
         }
 
@@ -1678,9 +1799,12 @@ namespace QuickNote.Cs
         /// 面板跳 md 用它 —— 传绝对路径给 OpenPath 只适用于本地，远端 md 会被当成本机路径找不到。
         /// </summary>
         /// <summary>
-        /// 2026-11-28（④）：只拿到「文件名」时的兜底打开 —— 在本地根范围内用 Everything 搜。
+        /// 2026-11-28（④）：只拿到「文件名」时的兜底打开 —— 在本地根范围内按文件名找。
         /// 面板条目没有可解析路径（例如事件 DESCRIPTION 只留了 id 或文件名）时走这条。
         /// 搜索范围 = LocalStore.Root（不跨出笔记根），命中多条时优先完全同名。
+        ///
+        /// 卡VW：后端换成 <see cref="ILocalNameSearch"/> —— Everything 可用就用它，
+        /// 没装 Everything 的用户回落文件枚举（以前这里是「Everything 不可用就直接失败」）。
         /// </summary>
         public void OpenByFileNameAsync(string fileName)
         {
@@ -1694,48 +1818,54 @@ namespace QuickNote.Cs
             Run(OpenByFileNameCoreAsync(fileName, root));
         }
 
-        private async Task OpenByFileNameCoreAsync(string fileName, string root)
+        internal async Task OpenByFileNameCoreAsync(string fileName, string root)
         {
             try
             {
                 string name = Path.GetFileName(fileName);
-                // Everything 语法：限定路径范围 + 文件名匹配
-                string query = string.IsNullOrEmpty(root)
-                    ? name
-                    : "\"" + root.TrimEnd('\\') + "\\\" " + name;
+                string pick = await ResolveLocalByNameAsync(name, root).ConfigureAwait(true);
+                if (pick == null) return;
 
-                Log.Info("OpenByFileName：搜 query=" + query);
-                EverythingSearchResult hit = await EverythingSdk.SearchAsync(query, 20).ConfigureAwait(true);
-                if (!hit.Available)
-                {
-                    Log.Warn("OpenByFileName：Everything 不可用 —— " + hit.Error);
-                    SetStatus("找不到文件（Everything 不可用）：" + name);
-                    return;
-                }
-                if (hit.Hits.Count == 0)
-                {
-                    Log.Warn("OpenByFileName：0 命中 name=" + name + " root=" + (root ?? "<null>"));
-                    SetStatus("找不到文件：" + name);
-                    return;
-                }
-
-                string pick = hit.Hits[0].FullPath;
-                for (int i = 0; i < hit.Hits.Count; i++)
-                {
-                    if (string.Equals(hit.Hits[i].FileName, name, StringComparison.OrdinalIgnoreCase))
-                    {
-                        pick = hit.Hits[i].FullPath;
-                        break;
-                    }
-                }
-
-                Log.Info("OpenByFileName：命中 " + hit.Hits.Count + " 条，打开 " + pick);
+                Log.Info("OpenByFileName：打开 " + pick);
                 OpenPath(pick);
             }
             catch (Exception ex)
             {
                 Log.Error("OpenByFileName 异常：" + ex);
+                SetStatus("找不到文件：" + Path.GetFileName(fileName ?? string.Empty) + "（" + ex.Message + "）");
             }
+        }
+
+        /// <summary>
+        /// 「名字 → 根下的绝对路径」这一段单独拆出来，日历回查与 selftest 共用（也便于断言选了哪个）。
+        /// null = 没找到（状态栏已经写过原因）。
+        /// </summary>
+        internal async Task<string> ResolveLocalByNameAsync(string name, string root)
+        {
+            if (string.IsNullOrWhiteSpace(root))
+            {
+                Log.Warn("OpenByFileName：本地根未配置，无法按文件名回查");
+                SetStatus("找不到文件（本地根未配置）：" + name);
+                return null;
+            }
+
+            ILocalNameSearch search = LocalNameSearch.Create(root);
+            IReadOnlyList<string> hits = await search.FindAsync(name, 20, CancellationToken.None)
+                .ConfigureAwait(true);
+
+            if (hits == null || hits.Count == 0)
+            {
+                Log.Warn("OpenByFileName：0 命中 name=" + name + " root=" + root);
+                SetStatus("找不到文件：" + name);
+                return null;
+            }
+
+            // 完全同名优先（同名文件散在多个子目录时别乱挑）
+            for (int i = 0; i < hits.Count; i++)
+            {
+                if (string.Equals(Path.GetFileName(hits[i]), name, StringComparison.OrdinalIgnoreCase)) return hits[i];
+            }
+            return hits[0];
         }
 
         public void OpenStorePath(IFileStore store, string relPath)
@@ -1957,6 +2087,19 @@ namespace QuickNote.Cs
             }
         }
 
+        /// <summary>卡U §2.3：让「临时」根跟上当前状态（标签增删 / 存档变化后调用，失败不影响主流程）。</summary>
+        internal void RefreshTempTree()
+        {
+            try
+            {
+                if (FileTreePane != null) FileTreePane.RebuildTempRoot();
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("EditorWindow：刷新临时根失败：" + ex.Message);
+            }
+        }
+
         /// <summary>Ctrl+N：新建临时标签（Header = 未命名N，Ctrl+S 走另存；退出时落 __unsaved_*）。</summary>
         public void NewScratchTab()
         {
@@ -2140,41 +2283,148 @@ namespace QuickNote.Cs
             }
         }
 
-        /// <summary>卡L D6-14：多命中时打开文件搜索弹窗并预填关键词。</summary>
-        public void OpenFileSearchPrefilled(string keyword)
-        {
-            OpenFileSearch();
-            if (_fileSearch != null)
-            {
-                try { _fileSearch.Query = keyword; } catch { }
-                try { _fileSearch.Activate(); } catch { }
-            }
-        }
+        /// <summary>卡U §2.2：退出汇总询问的出口（自检注入，避免真弹框；null = 走 MessageBox）。</summary>
+        internal Func<string, MessageBoxResult> ExitPromptOverride { get; set; }
 
         /// <summary>
         /// B1+B2 的真退出落盘。只在真关闭（<see cref="RequestClose"/> / 托盘「退出」/ 进程收尾）时调；
         /// 点 × 走 <see cref="OnClosing"/> 的 Hide 分支，不会到这里。
+        ///
+        /// 卡U §2.2：返回 false = 用户在「本地/远端有未保存改动」那一步选了**取消**，
+        /// 此时**一个字节都没写**，调用方必须中止退出（不关窗、不 Shutdown）。
         /// </summary>
-        public void FlushExitState()
+        public bool FlushExitState()
         {
-            if (_exitFlushed || SelfTestMode) return;
+            if (_exitFlushed || SelfTestMode) return true;
+            if (!FlushExitStateCore(true)) return false;
             _exitFlushed = true;
+            return true;
+        }
 
+        /// <summary>
+        /// 自检用：跳过 SelfTestMode / 幂等守卫，直接跑一次退出分流（可以反复跑，用来看「取消」路径）。
+        /// 不写窗口几何 —— 自检用的是真实配置，不该因为一次退出演练改动用户配置。
+        /// </summary>
+        internal bool FlushExitStateForTest()
+        {
+            return FlushExitStateCore(false);
+        }
+
+        /// <summary>
+        /// 卡U §2.2 的三步分流。顺序是契约，不许反：
+        ///   ① 先问本地 / 远端（有则汇总一次；取消 ⇒ 立刻返回 false，**不落任何盘**）
+        ///   ② 再静默落临时标签（__unsaved_*.md，不弹框）
+        ///   ③ 最后落草稿（__scratch.md）
+        /// </summary>
+        private bool FlushExitStateCore(bool captureGeometry)
+        {
             // 卡J D1-07：顺手把窗口几何写回配置（下次启动按 margin=40 钳屏用）
-            CaptureWindowGeometry();
+            if (captureGeometry) CaptureWindowGeometry();
 
+            TabManager manager = EditorPane == null ? null : EditorPane.Manager;
+            if (manager == null) return true;
+
+            // ---- ① 本地 / 远端：有未保存改动就先问 ----
+            var dirtyFiles = new List<TabDocument>();
+            foreach (TabDocument doc in manager.Documents)
+            {
+                if (doc == null || doc.Editor == null) continue;
+                TabKind kind = doc.Kind;
+                if (kind != TabKind.Local && kind != TabKind.Remote) continue;   // 草稿 / 临时走 ②③
+                if (!doc.Editor.IsDirty) continue;
+                dirtyFiles.Add(doc);
+            }
+
+            if (dirtyFiles.Count > 0)
+            {
+                var list = new StringBuilder();
+                foreach (TabDocument doc in dirtyFiles)
+                {
+                    list.Append("· ").Append(doc.BaseHeader).Append('\n');
+                    list.Append("  ").Append(doc.FullLocation).Append('\n');
+                }
+
+                string message = "以下 " + dirtyFiles.Count + " 个文件有未保存改动，退出前保存吗？\n\n"
+                                 + list + "\n是 = 保存后退出\n否 = 丢弃改动退出\n取消 = 不退出";
+                MessageBoxResult answer = ConfirmExit(message);
+
+                if (answer == MessageBoxResult.Cancel)
+                {
+                    SetStatus("已取消退出：仍有未保存的文件");
+                    Log.Info("EditorWindow：退出询问选了「取消」，未写任何盘（" + dirtyFiles.Count + " 个脏文件）");
+                    return false;
+                }
+
+                if (answer == MessageBoxResult.Yes)
+                {
+                    int failed = 0;
+                    foreach (TabDocument doc in dirtyFiles)
+                    {
+                        if (!manager.SaveOnExit(doc)) failed++;
+                    }
+                    Log.Info("EditorWindow：退出前保存 " + (dirtyFiles.Count - failed) + "/" + dirtyFiles.Count + " 个文件");
+                }
+                else
+                {
+                    Log.Info("EditorWindow：退出时丢弃 " + dirtyFiles.Count + " 个文件的改动（用户选「否」）");
+                }
+            }
+
+            // ---- ② 临时标签：静默落 __unsaved_*.md，绝不弹框 ----
+            int unsaved = 0;
             try
             {
-                bool draft = EditorPane.Manager.FlushDraft();
-                int unsaved = EditorPane.Manager.SaveUnsavedOnExit();
-                if (draft || unsaved > 0)
-                {
-                    Log.Info("EditorWindow：退出落盘（草稿=" + draft + " 未保存标签=" + unsaved + "）");
-                }
+                unsaved = manager.SaveUnsavedOnExit();
+                if (unsaved > 0) SetStatus("已自动存档 " + unsaved + " 个临时标签");
             }
             catch (Exception ex)
             {
-                Log.Warn("EditorWindow：退出落盘失败：" + ex.Message);
+                Log.Warn("EditorWindow：退出落临时标签失败：" + ex.Message);
+                SetStatus("临时标签自动存档失败：" + ex.Message);
+            }
+
+            // ---- ③ 草稿：最后落 __scratch.md ----
+            bool draft = false;
+            try
+            {
+                draft = manager.FlushDraft();
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("EditorWindow：退出落草稿失败：" + ex.Message);
+                SetStatus("草稿落盘失败：" + ex.Message);
+            }
+
+            if (draft || unsaved > 0)
+            {
+                Log.Info("EditorWindow：退出落盘（草稿=" + draft + " 未保存标签=" + unsaved + "）");
+            }
+            return true;
+        }
+
+        /// <summary>退出汇总询问：自检注入优先，否则真 MessageBox（YesNoCancel）。</summary>
+        private MessageBoxResult ConfirmExit(string message)
+        {
+            var hook = ExitPromptOverride;
+            if (hook != null)
+            {
+                try { return hook(message); }
+                catch (Exception ex)
+                {
+                    Log.Warn("EditorWindow：退出询问委托异常（按取消处理）：" + ex.Message);
+                    return MessageBoxResult.Cancel;
+                }
+            }
+
+            try
+            {
+                return MessageBox.Show(this, message, "QuickNote", MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
+            }
+            catch (Exception ex)
+            {
+                // 窗口还没显示（自检 / 收尾阶段）时 MessageBox 需要 owner 可见
+                Log.Warn("EditorWindow：退出询问弹框失败，按取消处理：" + ex.Message);
+                return MessageBoxResult.Cancel;
             }
         }
 
@@ -2182,6 +2432,8 @@ namespace QuickNote.Cs
         /// 卡J D4-04：菜单「退出」与托盘「退出」共用的**真退出**入口。
         /// 顺序固定：落盘（FlushExitState）→ 关窗（RequestClose，OnClosed 兜底再落一次）→
         /// Application.Shutdown（触发 App.Exit → AppShell.Dispose 撤托盘图标）。
+        ///
+        /// 卡U §2.2：落盘那一步被用户「取消」时**整条链中止**，窗口不关、进程不退。
         ///
         /// 窗口的 × 不走这里 —— <see cref="OnClosing"/> 里仍然是「隐藏到托盘」，语义别混。
         /// </summary>
@@ -2196,8 +2448,14 @@ namespace QuickNote.Cs
                 return;
             }
 
+            if (!FlushExitState())
+            {
+                Log.Info("退出：用户取消，收尾链中止");
+                return;
+            }
+
             string error;
-            RunExitSequence(FlushExitState, RequestClose, ShutdownApplication, out error);
+            RunExitSequence(null, RequestClose, ShutdownApplication, out error);
             if (error != null) Log.Error("退出：" + error);
         }
 
@@ -2294,7 +2552,6 @@ namespace QuickNote.Cs
             // B1+B2：真关闭才落盘（点 × 走 OnClosing 的 Hide 分支，不会走到这里）
             FlushExitState();
 
-            try { if (_fileSearch != null) _fileSearch.Close(); } catch { }
             try { ClosePreviewPane(); } catch { }
             try { if (_openQueue != null) _openQueue.Dispose(); } catch { }
             base.OnClosed(e);
@@ -2509,7 +2766,7 @@ namespace QuickNote.Cs
                     Start = start,
                     End = start.AddDays(1),
                     IsAllDay = true,
-                    Description = "QuickNote md: " + (mdPath ?? string.Empty)
+                    Description = EventDescriptionFor(mdPath)
                 };
                 string uid = await cal.CreateEventAsync(calendarId, dto).ConfigureAwait(true);
                 Log.Info("绑定到日期：日历事件已建 uid=" + uid + " cal=" + calendarId);
@@ -2520,6 +2777,31 @@ namespace QuickNote.Cs
                 Log.Error("绑定到日期：建日历事件失败 cal=" + calendarId + "：" + ex);
                 return null;
             }
+        }
+
+        /// <summary>
+        /// 卡Q：写进日历事件的 DESCRIPTION。
+        ///   规则：md 在 store 里的**相对路径**能拼出绝对链接 ⇒ 写完整 URL（手机只能读事件详情，
+        ///   相对路径点不开）；拼不出来（没配 webdav / base，或拿到的是本机绝对路径）⇒ 退回老的
+        ///   <c>QuickNote md: &lt;path&gt;</c>，保证 PC 端点开不退化。
+        /// 链接一律经 <see cref="PanelApiBridge.EventUrlFor"/>（与 bindings.json 的 dav.url 同一个构造点）。
+        /// </summary>
+        private string EventDescriptionFor(string mdPath)
+        {
+            string rel = (mdPath ?? string.Empty).Replace('\\', '/').Trim();
+            while (rel.StartsWith("/", StringComparison.Ordinal)) rel = rel.Substring(1);
+
+            bool storeRelative = rel.Length > 0
+                                 && (rel.Length < 2 || rel[1] != ':')      // 不是 C:/...
+                                 && rel.IndexOf("://", StringComparison.Ordinal) < 0;
+
+            if (storeRelative)
+            {
+                string link = PanelApiBridge.EventUrlFor(_config, rel);
+                if (!string.IsNullOrEmpty(link)) return link;
+            }
+
+            return "QuickNote md: " + (mdPath ?? string.Empty);
         }
 
         /// <summary>取 markdown 第一个非空行当标题（去掉 # 前缀）。</summary>
@@ -2764,8 +3046,6 @@ namespace QuickNote.Cs
 
         private void OnExitClick(object sender, RoutedEventArgs e) { _commands.Exit(); }
 
-        private void OnSearchFileClick(object sender, RoutedEventArgs e) { OpenFileSearch(); }
-
         private void OnPreviewClick(object sender, RoutedEventArgs e) { PreviewCurrentTab(); }
 
         /// <summary>卡H：「视图 → 置顶」——Ctrl+Shift+T 让位给速记窗后，置顶能力保留在这里。</summary>
@@ -2808,11 +3088,18 @@ namespace QuickNote.Cs
 
             AddWindowHotkey(_config == null ? null : _config.PreviewHotkey, "预览", PreviewCurrentTab);
             AddWindowHotkey(_config == null ? null : _config.FloatHotkey, "悬浮速记", delegate { OpenFloatNoteWindow(); });
-            AddWindowHotkey(_config == null ? null : _config.SearchHotkey, "查找文件", OpenFileSearch);
 
             Log.Info("主窗：窗口级快捷键已按配置重建（预览=" + Describe(_config == null ? null : _config.PreviewHotkey)
-                     + " 悬浮=" + Describe(_config == null ? null : _config.FloatHotkey)
-                     + " 查找=" + Describe(_config == null ? null : _config.SearchHotkey) + "）");
+                     + " 悬浮=" + Describe(_config == null ? null : _config.FloatHotkey) + "）");
+        }
+
+        /// <summary>
+        /// 窗口级快捷键条数（selftest：卡VW 后应恒为 2 —— 预览 / 悬浮速记；搜索那条已随弹窗退役）。
+        /// KeyBinding 装不下的组合落在兜底表里，两条路径都算。
+        /// </summary>
+        internal int WindowHotkeyCount
+        {
+            get { return _windowHotkeyBindings.Count + _windowHotkeyFallbacks.Count; }
         }
 
         private static string Describe(string spec)
@@ -2889,7 +3176,7 @@ namespace QuickNote.Cs
     ///   · `font_size` 是 C# 侧为了「字号立即生效」补的编辑偏好（py 版无此键，JSON 里多一个键不影响兼容）。
     ///   · `panel_hotkey` 同为 C# 侧扩展（py 版没有面板热键）：默认 ctrl+alt+c，**留空 = 禁用**（不是回落默认）。
     /// </summary>
-    public sealed class QuickNoteConfig
+    public sealed partial class QuickNoteConfig
     {
         private static readonly Regex TempEntryPattern =
             new Regex("\"([^\"\\\\]+)\"\\s*:\\s*\\{([^}]*)\\}", RegexOptions.Compiled);
@@ -2917,7 +3204,7 @@ namespace QuickNote.Cs
             "font_size", "panel_hotkey", "software_render", "theme",
             // 卡J（D1-07）：窗口几何。四个键都存在才按它恢复位置，缺一个就用 XAML 的居中默认。
             "window_x", "window_y", "window_w", "window_h",
-            // 卡K1 §1：文件搜索热键（默认 ctrl+shift+f，缺键/非法值回落默认）。
+            // 卡VW：search_hotkey 已退役（读得进、写得出、不再注册热键；只留兼容）。
             "search_hotkey",
             // 卡K1 §3：Tier==0 时自动切软件呈现（默认 true；写 false 关闭）。
             "auto_software_render",
@@ -2928,7 +3215,11 @@ namespace QuickNote.Cs
             // 卡N：本机日历库放哪（calendar_location=local/webdav）与相对目录（calendar_dir）；
             //      缺键 = local/calendar，与「本机 ICS 为主」的终态一致。
             "journal_dir", "journal_source", "journal_naming", "journal_body", "journal_backend",
-            "calendar_backend", "calendar_id", "calendar_location", "calendar_dir"
+            "calendar_backend", "calendar_id", "calendar_location", "calendar_dir",
+            // 卡Q：写进日历事件 DESCRIPTION 的绝对链接前缀（空 = 按 webdav.public_url → webdav.url → 外网常量推导）
+            "calendar_link_base",
+            // 卡R：预览引擎 / 预览主题 / 标签配色开关（字段实体在 Services\QuickNoteConfig.Preview.cs）
+            "preview_engine", "preview_theme", "tab_color_by_kind"
         };
 
         public string ConfigPath { get; private set; }
@@ -2958,6 +3249,18 @@ namespace QuickNote.Cs
         public string WebDavUser { get; set; }
         public string WebDavPassword { get; set; }
         public string WebDavRoot { get; set; }
+
+        /// <summary>
+        /// 卡Q：WebDAV 的**公开入口**（手机/外网可达）。只在配置里手写 <c>webdav.public_url</c> 时存在，
+        /// 用于推导写进日历事件的绝对链接前缀（优先于 <see cref="WebDavUrl"/>）。未配置为空串。
+        /// </summary>
+        public string WebDavPublicUrl { get; set; }
+
+        /// <summary>
+        /// 卡Q：写进日历事件 DESCRIPTION 的绝对链接前缀（缺省空 = 按 webdav.public_url → webdav.url → 外网常量推导）。
+        /// 例：<c>https://cdn.sirenyp.cn:5055/Webdavmini/Notes</c>（含 dav 根）。
+        /// </summary>
+        public string CalendarLinkBase { get; set; }
 
         public IFileStore LocalStore { get; private set; }
         public IFileStore RemoteStore { get; private set; }
@@ -3150,6 +3453,8 @@ namespace QuickNote.Cs
             WebDavUrl = string.Empty;
             WebDavUser = string.Empty;
             WebDavPassword = string.Empty;
+            WebDavPublicUrl = string.Empty;
+            CalendarLinkBase = string.Empty;
         CalDavUrl = string.Empty;
         CalDavUser = string.Empty;
         CalDavPassword = string.Empty;
@@ -3275,6 +3580,8 @@ namespace QuickNote.Cs
             config.WebDavUser = user ?? string.Empty;
             config.WebDavPassword = password ?? string.Empty;
             config.WebDavRoot = remoteRoot ?? string.Empty;
+            // 卡Q：可选键（只读不写）—— 手机可达的公开入口，用于推导事件链接前缀
+            config.WebDavPublicUrl = (ReadString(webdav, "public_url") ?? string.Empty).Trim();
 
             // 2026-11-28：CalDAV 独立三键（缺省 ⇒ 空，运行时回落 webdav.*）
             string caldav = ExtractObject(json, "caldav");
@@ -3364,9 +3671,16 @@ namespace QuickNote.Cs
             string panelHotkey = ReadString(json, "panel_hotkey");
             if (panelHotkey != null) config.PanelHotkey = panelHotkey;
 
-            // 卡K1 §1：search_hotkey 缺键回落默认；空串也按缺键处理（与 panel 的禁用语义相反）。
+            // 卡VW：search_hotkey 已退役（入口 = 文件树顶部过滤框，不再注册任何热键）。
+            // 旧配置里仍有这个键 —— 读了不许崩，值原样留住（下次写回不丢用户配过的串），
+            // 只 Log.Warn 一条说明它被忽略。
             string searchHotkey = ReadString(json, "search_hotkey");
-            if (!string.IsNullOrWhiteSpace(searchHotkey)) config.SearchHotkey = searchHotkey.Trim();
+            if (!string.IsNullOrWhiteSpace(searchHotkey))
+            {
+                config.SearchHotkey = searchHotkey.Trim();
+                Log.Warn("配置：search_hotkey 已退役，忽略（文件搜索改为文件树顶部过滤框，不再注册热键）："
+                         + config.SearchHotkey);
+            }
 
             config.ToastAppend = ReadBool(json, "toast_append", config.ToastAppend);
             config.Autostart = ReadBool(json, "autostart", config.Autostart);
@@ -3385,6 +3699,9 @@ namespace QuickNote.Cs
             config.SoftwareRender = ReadBool(json, "software_render", config.SoftwareRender);
             config.PreviewerEmbed = ReadBool(json, "previewer_embed", config.PreviewerEmbed);
             config.AutoSoftwareRender = ReadBool(json, "auto_software_render", config.AutoSoftwareRender);
+
+            // 卡R：preview_engine / preview_theme / tab_color_by_kind（实现见 QuickNoteConfig.Preview.cs）
+            config.LoadCardR(json);
 
             // ---- 卡J D1-07：窗口几何（四个键都读到才算有；缺任一保持「未设置」）----
             int wx = ReadInt(json, "window_x", int.MinValue);
@@ -3478,6 +3795,15 @@ namespace QuickNote.Cs
                 string cd = NormalizeCalendarDir(calendarDir);
                 if (cd.Length > 0) config.CalendarDir = cd;
                 else Log.Warn("配置：calendar_dir 取值非法（" + calendarDir + "），按 calendar 处理");
+            }
+
+            // 卡Q：事件链接前缀（缺键 / 空 = 按 webdav 配置推导；只收 http(s)，写别的等于没写）
+            string linkBase = ReadString(json, "calendar_link_base");
+            if (!string.IsNullOrWhiteSpace(linkBase))
+            {
+                string lb = linkBase.Trim();
+                if (lb.IndexOf("://", StringComparison.Ordinal) > 0) config.CalendarLinkBase = lb.TrimEnd('/');
+                else Log.Warn("配置：calendar_link_base 不是绝对 URL（缺 scheme），忽略");
             }
 
             return config;
@@ -3998,6 +4324,8 @@ namespace QuickNote.Cs
             CalendarId = d.CalendarId;
             CalendarLocation = d.CalendarLocation;
             CalendarDir = d.CalendarDir;
+            CalendarLinkBase = d.CalendarLinkBase;
+            WebDavPublicUrl = d.WebDavPublicUrl;
         }
 
         private string ToJson()
@@ -4098,6 +4426,11 @@ namespace QuickNote.Cs
             // 卡N：本机日历库位置与相对目录（仅 backend=local 时生效）
             Line(sb, 1, "calendar_location", JsonString(NormalizeCalendarLocation(CalendarLocation)), true);
             Line(sb, 1, "calendar_dir", JsonString(NormalizeCalendarDir(CalendarDir)), true);
+            // 卡Q：事件 DESCRIPTION 的绝对链接前缀（空 = 推导；不写 webdav.public_url 以免覆盖用户手写的键）
+            Line(sb, 1, "calendar_link_base", JsonString((CalendarLinkBase ?? string.Empty).Trim().TrimEnd('/')), true);
+
+            // 卡R：预览引擎 / 预览主题 / 标签配色开关（实现见 QuickNoteConfig.Preview.cs）
+            AppendCardR(sb);
 
             string raw = string.IsNullOrWhiteSpace(TempCacheRaw) ? "{}" : TempCacheRaw.Trim();
             if (!raw.StartsWith("{", StringComparison.Ordinal)) raw = "{}";

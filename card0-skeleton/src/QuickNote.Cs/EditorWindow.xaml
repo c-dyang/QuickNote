@@ -121,10 +121,8 @@
             </MenuItem>
 
             <MenuItem x:Name="ViewMenu" Header="视图(_V)">
-                <!-- 域 7：搜索**文件**（Everything）。F3 归文本搜索「下一个」，此处改绑 Ctrl+Shift+F。 -->
-                <MenuItem x:Name="SearchFileItem" Header="搜索文件..."
-                          InputGestureText="Ctrl+Shift+F" Click="OnSearchFileClick" />
-                <Separator />
+                <!-- 卡VW：原来的「搜索文件…（Everything 弹窗）」已退役 ——
+                     入口改为文件树面板顶部的过滤框（过滤即检索）。 -->
                 <MenuItem x:Name="PreviewItem" Header="预览当前标签"
                           InputGestureText="Ctrl+P" Click="OnPreviewClick" />
                 <Separator />

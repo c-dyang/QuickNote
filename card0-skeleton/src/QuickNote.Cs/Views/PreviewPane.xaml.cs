@@ -22,7 +22,7 @@ namespace QuickNote.Cs.Views
     ///
     /// 内存纪律不变：面板收起由宿主 Dispose，不缓存实例。
     /// </summary>
-    public sealed partial class PreviewPane : UserControl, IDisposable
+    public sealed partial class PreviewPane : UserControl, IDisposable, IPreviewPane
     {
         private bool _disposed;
         private string _renderedMarkdown;

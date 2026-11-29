@@ -4,15 +4,16 @@ using System.Threading.Tasks;
 namespace QuickNote.Cs.Services
 {
     /// <summary>
-    /// WebView2 宿主服务（**只负责日历面板**）。
+    /// 面板宿主服务（**只负责日历面板**）。2026-11-28 起面板是 WPF 原生绘制，
+    /// 这个类退化成「懒建 PanelWindow + 装配数据源 + 显隐」的一层薄壳，内部已无浏览器对象。
     ///
     /// 设计取舍：
-    ///   · 懒初始化 —— 常驻托盘期间不碰 WebView2（runever 的教训：把重型 UI 拉进常驻进程会白占内存），
-    ///     第一次 ShowPanel 才建窗、起 CoreWebView2。
-    ///   · 初始化期间先把窗口屏外预热（1 像素都不给用户看见），拿到 CoreWebView2 后再贴到屏幕右下角。
+    ///   · 懒初始化 —— 常驻托盘期间不建窗（runever 的教训：把重型 UI 拉进常驻进程会白占内存），
+    ///     第一次 ShowPanel 才建窗。
+    ///   · 初始化期间先把窗口屏外预热（1 像素都不给用户看见），就绪后再贴到光标旁边。
     ///
     /// Markdown 预览（批I）已**搬出**本服务：预览改成 EditorWindow 右侧的内嵌面板
-    /// （Views/PreviewPane），收开跟随列宽、收起即释放，和这里的日历面板互不相干。
+    /// （Views/PreviewPane），开合跟随列宽、收起即释放，和这里的日历面板互不相干。
     /// </summary>
     public sealed class WebHostService : IWebHostService, IDisposable
     {
@@ -21,7 +22,41 @@ namespace QuickNote.Cs.Services
         private bool _ready;
         private bool _disposed;
 
-        /// <summary>CoreWebView2 是否就绪。</summary>
+        // 卡Y：面板热键的「去抖窗口 + 进行中标志」。WM_HOTKEY 是投递到注册线程的消息，
+        // UI 线程一忙就全在队列里堆着，松手后一次性涌出；这两个状态量把「连按 5 次」
+        // 收敛成「只跑一次装配 + 首屏加载」，其余只把窗口置前。
+        private DateTime _lastShowUtc = DateTime.MinValue;
+        private int _showInFlight;
+        private int _coalesced;
+
+        /// <summary>
+        /// 卡Y：「面板已经在用户眼前」这个事实。不能用 <see cref="IsVisible"/> 代替 ——
+        /// 初始化时窗口会先屏外预热（IsVisible 已经是 true），拿它判重入会把第一次热键也吞掉。
+        /// 窗口一旦不可见（失焦收 / Esc / HideAll）就复位。
+        /// </summary>
+        private bool _presented;
+
+        /// <summary>卡Y：热键去抖窗口（毫秒）。窗口内的重复触发只置前，不再重新装配/加载。</summary>
+        internal int ShowDebounceMs { get; set; }
+
+        public WebHostService()
+        {
+            ShowDebounceMs = 400;
+        }
+
+        /// <summary>卡Y：面板是否正在后台拉数据（3.1 的单飞 Task 未完成）。</summary>
+        internal bool IsPanelLoading
+        {
+            get { return _window != null && _window.IsPanelLoading; }
+        }
+
+        /// <summary>卡Y：被合并掉的触发次数（诊断 / selftest 可读）。</summary>
+        internal int CoalescedCount
+        {
+            get { return System.Threading.Volatile.Read(ref _coalesced); }
+        }
+
+        /// <summary>面板宿主是否就绪。</summary>
         public bool CoreReady
         {
             get { return _ready; }
@@ -62,11 +97,12 @@ namespace QuickNote.Cs.Services
         /// 2026-11-28：面板改成 WPF 原生绘制后，数据源由宿主注入（不再走 HTTP bridge）。
         /// 每次显示面板前调用一次 —— 配置可能已经变了。
         /// </summary>
-        internal void AttachPanelSource(QuickNote.Cs.Services.IPanelEventSource source, string kind, Action<string, string> openMd, Action<string> openByName = null)
+        internal void AttachPanelSource(QuickNote.Cs.Services.IPanelEventSource source, string kind, Action<string, string> openMd,
+                                        Action<string> openByName = null, string defaultCalendarId = null)
         {
             try
             {
-                if (_window != null) _window.AttachSource(source, kind, openMd, openByName);
+                if (_window != null) _window.AttachSource(source, kind, openMd, openByName, defaultCalendarId);
             }
             catch (Exception ex) { Log.Warn("面板：装配数据源失败 " + ex.Message); }
         }
@@ -75,6 +111,102 @@ namespace QuickNote.Cs.Services
         {
             var task = ShowPanelAsync(html);
             // 不阻塞调用方（热键回调），失败已在内部写日志
+        }
+
+        /// <summary>
+        /// 卡Y：面板热键的**唯一入口**（AppShell 的热键回调只调它）。
+        ///
+        /// 规则：
+        ///   · 去抖 —— 距上次真正展开不到 <see cref="ShowDebounceMs"/> 的触发直接合并；
+        ///   · 重入合并 —— 面板已可见、或后台还在拉数据、或装配正进行中 ⇒ 只置前 + 保留上次内容；
+        ///   · 合并时**不动数据源、不触发加载**（装配只走一次，ListAsync 也只会被调一次）。
+        ///
+        /// <paramref name="assemble"/> 是 AppShell 装配数据源那段（含 md 打开回调的接线）。
+        /// </summary>
+        /// <returns>true = 这一次真的展开了面板；false = 被合并（只置前）。</returns>
+        internal bool ShowPanelCoalesced(Action assemble, string html)
+        {
+            DateTime now = DateTime.UtcNow;
+            bool tooSoon = _lastShowUtc != DateTime.MinValue
+                           && (now - _lastShowUtc).TotalMilliseconds < ShowDebounceMs;
+            bool busy = _presented || IsPanelLoading;
+
+            if (!tooSoon && !busy && System.Threading.Interlocked.CompareExchange(ref _showInFlight, 1, 0) != 0)
+            {
+                busy = true;   // 另一次触发正在装配（同步段），本次让位
+            }
+
+            if (tooSoon || busy)
+            {
+                System.Threading.Interlocked.Increment(ref _coalesced);
+                BringToFront();
+                Log.Info("面板热键：合并（tooSoon=" + tooSoon + " presented=" + _presented
+                         + " loading=" + IsPanelLoading + "）");
+                return false;
+            }
+
+            _lastShowUtc = now;
+            _presented = true;
+            try
+            {
+                if (assemble != null) assemble();
+                PresentAsync(html);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Log.Error("面板热键：展开失败 " + ex);
+                _presented = false;
+                return false;
+            }
+            finally
+            {
+                System.Threading.Interlocked.Exchange(ref _showInFlight, 0);
+            }
+        }
+
+        /// <summary>
+        /// 卡Y：展开面板并「记账」—— 展开失败（窗口没建起来）必须把 <c>_presented</c> 复位，
+        /// 否则后面每一次热键都会被当成「已经展示过」而只置前，面板永远出不来。
+        /// </summary>
+        private async void PresentAsync(string html)
+        {
+            bool ok = await ShowPanelAsync(html).ConfigureAwait(true);
+            if (!ok)
+            {
+                _presented = false;
+                Log.Warn("面板热键：展开未成功，已复位「已展示」标志（下次热键会重试）");
+            }
+        }
+
+        /// <summary>
+        /// 卡Y：只把面板置前（隐藏了就按面板形态显示、最小化就还原），**不碰数据**。
+        /// </summary>
+        internal void BringToFront()
+        {
+            try
+            {
+                if (_window == null) return;
+                if (!_window.IsVisible)
+                {
+                    _window.SetPanelMode(true);
+                    _presented = true;
+                    // 收起时视图已经 Release 过数据（2026-11-28 的"关了要回收"），
+                    // 这里只是"再点着"后台那一轮把内容恢复回来 —— 单飞，不会叠着拉。
+                    var ignored = _window.NavigateAsync(string.Empty);
+                    return;
+                }
+                if (_window.WindowState == System.Windows.WindowState.Minimized)
+                {
+                    _window.WindowState = System.Windows.WindowState.Normal;
+                }
+                _window.Activate();
+                _presented = true;
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("面板：置前失败 " + ex.Message);
+            }
         }
 
         public void ShowMarkdown(string html)
@@ -102,11 +234,8 @@ namespace QuickNote.Cs.Services
         {
             if (!await EnsureReadyAsync()) return false;
 
-            // 2026-11-28：面板内容是 WebView2 里的 panel.html，它不读 WPF 资源字典；
-            // 想让「深色跟随主窗」就得把配色方案告诉 Chromium —— panel.html 里有 prefers-color-scheme 分支。
-            ApplyWebColorScheme();
-
             _window.SetPanelMode(true);
+            _presented = true;   // 卡Y：从这一刻起面板在用户眼前，重复热键只置前
             bool ok = await _window.NavigateAsync(html);
 
             // 卡K1 §3：页面加载完再按内容定高（用户报的下方 ~250px 白块就是窗口比内容高）。
@@ -125,35 +254,10 @@ namespace QuickNote.Cs.Services
             return ok;
         }
 
-        /// <summary>
-        /// 把当前应用主题告诉 WebView2（panel.html 用 <c>prefers-color-scheme</c> 切深色/浅色）。
-        /// 面板关闭再打开、或切主题后再次打开面板时都会重新下发。
-        /// </summary>
-        private void ApplyWebColorScheme()
-        {
-            try
-            {
-                var core = _window == null ? null : _window.Core;
-                if (core == null) return;
-                bool dark = Wpf.Ui.Appearance.ApplicationThemeManager.GetAppTheme()
-                            == Wpf.Ui.Appearance.ApplicationTheme.Dark;
-                core.Profile.PreferredColorScheme = dark
-                    ? Microsoft.Web.WebView2.Core.CoreWebView2PreferredColorScheme.Dark
-                    : Microsoft.Web.WebView2.Core.CoreWebView2PreferredColorScheme.Light;
-                Log.Info("面板：WebView2 配色方案 = " + (dark ? "Dark" : "Light"));
-            }
-            catch (Exception ex)
-            {
-                Log.Warn("面板：设置 WebView2 配色方案失败：" + ex.Message);
-            }
-        }
-
         public async Task<bool> ShowMarkdownAsync(string html)
         {
             if (!await EnsureReadyAsync()) return false;
 
-            // 2026-11-28：预览也要吃主题（MarkdownRenderer 里有 prefers-color-scheme 深色分支）
-            ApplyWebColorScheme();
             _window.SetMarkdownMode(true);
             bool ok = await _window.NavigateAsync(html);
             Log.Info("ShowMarkdown 完成 loaded=" + ok);
@@ -162,6 +266,18 @@ namespace QuickNote.Cs.Services
 
         public Task<bool> EnsureReadyAsync()
         {
+            // 卡Z（2026-11-29，闪退修复）：宿主窗口一旦 Close，_ready 仍为 true、_window 仍非 null，
+            // 但那个 Window 不能再 Show —— 之前下次热键就在 Dispatcher 线程抛
+            // InvalidOperationException(VerifyCanShow)，无人接管直接杀进程（CLR20r3 / 0xe0434352）。
+            // 这里统一判活：死了就退回未初始化状态，让调用方重建一个。
+            if (_window != null && _window.HasBeenClosed)
+            {
+                Log.Warn("面板宿主：窗口已关闭，丢弃旧实例准备重建");
+                _window = null;
+                _ready = false;
+                _initTask = null;
+            }
+
             if (_ready) return Task.FromResult(true);
             if (_initTask != null) return _initTask;
 
@@ -169,10 +285,12 @@ namespace QuickNote.Cs.Services
             return _initTask;
         }
 
+        /// <summary>
+        /// 卡S：原生面板没有脚本层，注入恒不可用（保留签名只为 <c>--dpi-diag</c> 那条诊断读取时不炸）。
+        /// </summary>
         public Task<string> ExecuteScriptAsync(string js)
         {
-            if (_window == null || !_ready) return Task.FromResult<string>(null);
-            return _window.ExecuteScriptAsync(js);
+            return Task.FromResult<string>(null);
         }
 
         public double DpiScale
@@ -186,6 +304,12 @@ namespace QuickNote.Cs.Services
             try
             {
                 _window = new PanelWindow();
+                // 卡Y：任何一次收起（失焦 / Esc / HideAll）都把「已展示」复位，
+                // 下一次热键才是真正重新展开（并重新走一次装配 + 首屏加载）。
+                _window.IsVisibleChanged += delegate
+                {
+                    if (!_window.IsVisible) _presented = false;
+                };
 
                 // 屏外预热：窗口必须真正 Show（WPF 才会建 HWND、跑 Loaded），但用户看不见
                 _window.Left = -32000;
@@ -196,17 +320,14 @@ namespace QuickNote.Cs.Services
                 bool ok = await _window.InitAsync();
                 _ready = ok;
 
-                // 卡P：面板后端必须在**导航之前**挂上（filter 加得早，第一次 bootstrap 就能拦到）
-                if (ok && Bridge != null) Bridge.Attach(_window.Core);
-
                 sw.Stop();
                 if (ok)
                 {
-                    Log.Info("WebView2 初始化 OK，耗时 " + sw.ElapsedMilliseconds + "ms");
+                    Log.Info("面板宿主初始化 OK，耗时 " + sw.ElapsedMilliseconds + "ms");
                 }
                 else
                 {
-                    Log.Error("WebView2 初始化失败（耗时 " + sw.ElapsedMilliseconds + "ms）");
+                    Log.Error("面板宿主初始化失败（耗时 " + sw.ElapsedMilliseconds + "ms）");
                     try { _window.Close(); } catch { }
                     _window = null;
                 }
@@ -215,7 +336,7 @@ namespace QuickNote.Cs.Services
             catch (Exception ex)
             {
                 sw.Stop();
-                Log.Error("WebView2 宿主创建异常: " + ex);
+                Log.Error("面板宿主创建异常: " + ex);
                 return false;
             }
         }
@@ -236,7 +357,7 @@ namespace QuickNote.Cs.Services
             catch { }
 
             _ready = false;
-            Log.Info("WebView2 宿主已释放");
+            Log.Info("面板原生宿主已释放（PanelWindow + 日历视图）");
         }
     }
 }

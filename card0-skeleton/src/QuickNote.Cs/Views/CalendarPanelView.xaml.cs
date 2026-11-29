@@ -9,6 +9,12 @@ using System.Windows.Media;
 using QuickNote.Cs.Services;
 using Wpf.Ui.Controls;
 using Button = System.Windows.Controls.Button;
+using ContextMenu = System.Windows.Controls.ContextMenu;
+using MenuItem = System.Windows.Controls.MenuItem;
+using MessageBox = System.Windows.MessageBox;
+using MessageBoxButton = System.Windows.MessageBoxButton;
+using MessageBoxImage = System.Windows.MessageBoxImage;
+using MessageBoxResult = System.Windows.MessageBoxResult;
 using TextBlock = System.Windows.Controls.TextBlock;
 using Ellipse = System.Windows.Shapes.Ellipse;
 using Brushes = System.Windows.Media.Brushes;
@@ -23,6 +29,13 @@ namespace QuickNote.Cs.Views
     ///     而面板只做「月历 + 当天条目」，原生控件足够；
     ///   · 数据仍走 <see cref="IPanelEventSource"/>（CalDAV / 本地日历），不再经 HTTP bridge；
     ///   · 点条目 → 通过 <see cref="OpenMdRequested"/> 把 md 打开（宿主接到 EditorWindow.OpenPath）。
+    ///
+    /// 卡Y（2026-11-29）两件事：
+    ///   ① <b>日历加载不阻塞 UI</b>：<see cref="BeginLoadAsync"/> 先把画面摆出来（月历骨架 +
+    ///      上一次的结果），拉取扔到线程池，回来再 <c>Dispatcher.BeginInvoke</c> 重画；
+    ///      同一轮没回来之前重复触发只复用同一个 Task（单飞，不会叠着拉）。
+    ///   ② <b>事件维护</b>：条目的右键菜单「编辑… / 删除」，支持 Ctrl/Shift 多选删除，
+    ///      失败只写状态栏一行 + <see cref="Log.Error"/>，不弹窗（面板风格）。
     /// </summary>
     public partial class CalendarPanelView : UserControl
     {
@@ -31,6 +44,31 @@ namespace QuickNote.Cs.Views
         private DateTime _selected;              // 选中日
         private PanelQueryResult _data;
         private readonly Dictionary<string, DayCell> _cells = new Dictionary<string, DayCell>(StringComparer.Ordinal);
+
+        // 卡Y：在飞的那一轮加载（单飞）+ 它的完成信号 + 数据源代次（换源后旧结果作废）
+        private Task _loadTask;
+        private TaskCompletionSource<bool> _loadTcs;
+        private int _loadGeneration;
+
+        // 卡Y：多选状态（Ctrl 点切换 / Shift 点区间）与当前日列表顺序
+        private readonly List<PanelEventItem> _selection = new List<PanelEventItem>();
+        private List<PanelEventItem> _dayItems = new List<PanelEventItem>();
+        private PanelEventItem _anchor;
+
+        private string _status;
+
+        /// <summary>
+        /// 卡Y：当前开着几个模态框（编辑对话框 / 二次确认）。
+        /// 面板是「失焦自动收起」的，不把这个状态告诉窗口，一弹框面板就先自己消失了 ——
+        /// 用户点完确定看到的是一片消失的窗口，状态栏也没了。
+        /// </summary>
+        private int _modalDepth;
+
+        /// <summary>卡Y：是否正开着模态框（窗口据此跳过「失焦即隐藏」）。</summary>
+        internal bool IsDialogOpen
+        {
+            get { return _modalDepth > 0; }
+        }
 
         /// <summary>
         /// 点击条目要打开 md 时回调宿主。
@@ -45,6 +83,21 @@ namespace QuickNote.Cs.Views
         /// <summary>条目所属源（用于填 Path/uid 调试）。</summary>
         internal string SourceKind { get; set; }
 
+        /// <summary>
+        /// 设置里的「默认日历」（calendar_default_id）。只作**兜底与默认选中**：
+        /// 面板上的下拉是会话级选择，不写回配置 —— 绑定 md 那条系统动作仍只认这个值。
+        /// </summary>
+        public string DefaultCalendarId { get; set; }
+
+        /// <summary>
+        /// 卡Y：二次确认的出口。默认走 MessageBox；selftest 用一个假回调把「点确定/取消」变成
+        /// 可断言的布尔值（不弹任何窗口）。
+        /// </summary>
+        internal Func<string, bool> ConfirmRequested { get; set; }
+
+        /// <summary>卡Y：确认框被调用过几次（断言「多个事件只确认一次」用它）。</summary>
+        internal int ConfirmCount { get; private set; }
+
         public CalendarPanelView()
         {
             InitializeComponent();
@@ -56,24 +109,61 @@ namespace QuickNote.Cs.Views
             BuildDayCells();
             RenderMonth();
             RenderDay();
+            UpdateTimeInputsEnabled();
+        }
+
+        // ---------------- 状态（selftest 读的量）----------------
+
+        /// <summary>卡Y：后台那一轮还没回来（= 单飞锁被占着）。</summary>
+        internal bool IsLoading
+        {
+            get { return _loadTask != null && !_loadTask.IsCompleted; }
+        }
+
+        /// <summary>卡Y：在飞的那一轮（没在飞时是 null）。</summary>
+        internal Task PendingLoad
+        {
+            get { return _loadTask; }
+        }
+
+        /// <summary>卡Y：状态栏当前文案（空 = 没话说）。</summary>
+        internal string StatusText
+        {
+            get { return _status ?? string.Empty; }
+        }
+
+        /// <summary>卡Y：当日列表里真的摆了几个控件（空态那行文字也算一行）。</summary>
+        internal int EventRowCount
+        {
+            get { return EventList == null ? 0 : EventList.Children.Count; }
+        }
+
+        /// <summary>卡Y：当前选中几条。</summary>
+        internal int SelectedCount
+        {
+            get { return _selection.Count; }
         }
 
         /// <summary>
         /// 装配数据源（**不触发加载**）。宿主每次显示面板前调用。
-        /// 2026-11-28（①）：拆出 AttachSource，加载改由 ReloadAsync 单独负责，
+        /// 2026-11-28（①）：拆出 AttachSource，加载改由 BeginLoadAsync 单独负责，
         /// 避免 AttachAsync 与 NavigateAsync 各拉一遍数据。
+        /// 卡Y：换源 ⇒ 代次 +1，在飞那一轮的结果作废（否则会把旧源的数据画到新源上）。
         /// </summary>
         internal void AttachSource(IPanelEventSource source, string sourceKind)
         {
             _source = source;
             SourceKind = sourceKind;
+            _loadGeneration++;
+            _loadTask = null;
+            _loadTcs = null;
         }
 
         /// <summary>装配并立即加载（兼容入口，selftest/一次性场景用）。</summary>
         internal async Task AttachAsync(IPanelEventSource source, string sourceKind)
         {
             AttachSource(source, sourceKind);
-            await ReloadAsync().ConfigureAwait(true);
+            await BeginLoadAsync().ConfigureAwait(true);
         }
 
         // ---------------- 月历格子 ----------------
@@ -193,12 +283,17 @@ namespace QuickNote.Cs.Views
                 if (aa != bb) return aa - bb;
                 return string.CompareOrdinal(a.Start ?? string.Empty, b.Start ?? string.Empty);
             });
+            _dayItems = items;
+
+            // 换了一天，旧的选择就没对象了
+            _selection.RemoveAll(delegate(PanelEventItem s) { return !items.Contains(s); });
+            _anchor = null;
 
             if (items.Count == 0)
             {
-                string empty = _data != null && _data.Configured == false
-                    ? "后端没配置（设置 → 本地）"
-                    : "这一天还没有安排";
+                string empty = _data == null
+                    ? "日历加载中…"
+                    : (_data.Configured == false ? "后端没配置（设置 → 本地）" : "这一天还没有安排");
                 EventList.Children.Add(new TextBlock
                 {
                     Text = empty,
@@ -213,6 +308,7 @@ namespace QuickNote.Cs.Views
             {
                 EventList.Children.Add(BuildEventRow(e));
             }
+            UpdateSelectionVisuals();
         }
 
         private UIElement BuildEventRow(PanelEventItem e)
@@ -228,6 +324,29 @@ namespace QuickNote.Cs.Views
                 Tag = e
             };
             row.Click += OnEventClick;
+            // 卡Y：多选 —— Ctrl 点切换、Shift 点选区间；按住修饰键时不再打开 md
+            row.PreviewMouseLeftButtonDown += OnEventRowPreviewDown;
+            row.PreviewMouseRightButtonDown += OnEventRowPreviewRightDown;
+
+            // 卡Y：右键菜单「编辑… / 删除」（找不到可写日的条目置灰，不做假动作）
+            var menu = new ContextMenu();
+            var editItem = new MenuItem
+            {
+                Header = "编辑…",
+                Tag = e,
+                IsEnabled = CanModify(e)
+            };
+            editItem.Click += OnEditMenuClick;
+            var deleteItem = new MenuItem
+            {
+                Header = "删除",
+                Tag = e,
+                IsEnabled = CanModify(e)
+            };
+            deleteItem.Click += OnDeleteMenuClick;
+            menu.Items.Add(editItem);
+            menu.Items.Add(deleteItem);
+            row.ContextMenu = menu;
 
             var grid = new Grid();
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(52) });
@@ -285,56 +404,179 @@ namespace QuickNote.Cs.Views
         /// <summary>
         /// 2026-11-28（用户纠正）：面板隐藏/关闭时释放持有的数据与视图子元素 ——
         /// 之前面板关了 `_data`（事件列表）与列表控件都还在，属于「开了就进内存、关了不回收」。
-        /// 下次显示会重新加载（ReloadAsync 本来就缓存优先）。
+        /// 下次显示会重新加载（BeginLoadAsync 本来就缓存优先）。
         /// </summary>
         internal void Release()
         {
             try
             {
                 _data = null;
+                _selection.Clear();
+                _anchor = null;
                 if (EventList != null) EventList.Children.Clear();
                 if (DayLabel != null) DayLabel.Text = string.Empty;
+                SetLoadingUi(false);
                 Log.Info("日历面板：已释放数据与视图");
             }
             catch (Exception ex) { Log.Warn("日历面板：释放失败 " + ex.Message); }
         }
 
-        // ---------------- 数据加载 ----------------
+        // ---------------- 数据加载（卡Y：后台拉，UI 不等）----------------
 
-        internal async Task ReloadAsync()
+        /// <summary>
+        /// 卡Y 的核心：**先把画面摆出来，再去拉数据**。
+        ///   · 有上一次结果 ⇒ 立即重画（缓存优先，用户先看到内容）；
+        ///   · 拉取走线程池，UI 线程一秒都不占（CalDAV 单次实测 4.8 s）；
+        ///   · 单飞：上一轮还没回来时再次调用返回**同一个 Task**，不启动第二轮；
+        ///   · 返回的 Task 在「数据已经画到界面上」之后才完成（selftest 靠它做验收）。
+        /// </summary>
+        internal Task BeginLoadAsync()
         {
             if (_source == null)
             {
                 RenderMonth();
                 RenderDay();
-                return;
+                SetLoadingUi(false);
+                return Task.FromResult(false);
             }
 
-            // 2026-11-28（②）：**先出画面，再刷新** —— 有上次数据就先渲染（缓存优先），
-            // 不等网络。抄日历壳的做法：UI 永远不等同步，数据回来再重画。
+            if (_loadTask != null && !_loadTask.IsCompleted) return _loadTask;   // 单飞
+
+            DateTime from = _month.AddDays(-7);
+            DateTime to = _month.AddMonths(1).AddDays(14);
+
+            var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _loadTcs = tcs;
+            _loadTask = tcs.Task;
+
+            SetLoadingUi(true);
             if (_data != null)
             {
                 RenderMonth();
                 RenderDay();
             }
 
+            IPanelEventSource src = _source;
+            int gen = _loadGeneration;
+            var ignored = LoadCoreAsync(src, from, to, gen, tcs);
+            return _loadTask;
+        }
+
+        /// <summary>旧名字保留（调用方多），语义 = <see cref="BeginLoadAsync"/>。</summary>
+        internal Task ReloadAsync()
+        {
+            return BeginLoadAsync();
+        }
+
+        /// <summary>
+        /// 卡Y：增 / 删 / 改之后的强制刷新 —— 上一轮还在飞就先等它结束，再起一轮新的，
+        /// 否则单飞会把它当成同一次触发，改动看不到。
+        /// </summary>
+        internal async Task ReloadAsync(bool force)
+        {
+            if (!force)
+            {
+                await BeginLoadAsync().ConfigureAwait(true);
+                return;
+            }
+
+            Task pending = _loadTask;
+            if (pending != null && !pending.IsCompleted)
+            {
+                try { await pending.ConfigureAwait(true); }
+                catch (Exception) { /* 上一轮的失败已经写过日志，这里只为排队 */ }
+            }
+            await BeginLoadAsync().ConfigureAwait(true);
+        }
+
+        private async Task LoadCoreAsync(IPanelEventSource src, DateTime from, DateTime to,
+                                         int generation, TaskCompletionSource<bool> tcs)
+        {
+            PanelQueryResult data = null;
+            string error = null;
             try
             {
-                DateTime from = _month.AddDays(-7);
-                DateTime to = _month.AddMonths(1).AddDays(14);
-                _data = await _source.ListAsync(from, to).ConfigureAwait(true);
-                Log.Info("日历面板：加载完成 事件=" + (_data == null ? 0 : _data.Events.Count)
-                         + " 区间=" + from.ToString("yyyy-MM-dd") + "~" + to.ToString("yyyy-MM-dd")
-                         + " 源=" + (SourceKind ?? "?"));
+                // 关键：`Task.Run` 把整条拉取链（md 扫盘 + CalDAV）挪出 UI 线程
+                data = await Task.Run(delegate { return src.ListAsync(from, to); }).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
-                Log.Warn("日历面板：加载失败 " + ex.Message);
-                _data = null;
+                error = ex.Message;
             }
 
-            RenderMonth();
-            RenderDay();
+            try
+            {
+                var ignored = Dispatcher.BeginInvoke(
+                    new Action(delegate { ApplyLoad(data, error, from, to, generation, tcs); }),
+                    System.Windows.Threading.DispatcherPriority.Background);
+            }
+            catch (Exception ex)
+            {
+                // 视图已经随窗口关掉（Dispatcher 停了）：不炸，只把 Task 收尾
+                Log.Warn("日历面板：回投 UI 失败 " + ex.Message);
+                tcs.TrySetResult(false);
+            }
+        }
+
+        private void ApplyLoad(PanelQueryResult data, string error, DateTime from, DateTime to,
+                               int generation, TaskCompletionSource<bool> tcs)
+        {
+            bool ok = false;
+            try
+            {
+                if (generation != _loadGeneration)
+                {
+                    Log.Info("日历面板：丢弃过期结果（数据源已换）");
+                }
+                else if (error != null)
+                {
+                    Log.Warn("日历面板：加载失败 " + error);
+                    SetStatus("日历加载失败：" + error);
+                }
+                else
+                {
+                    // 源回 null 也当成"空结果"，否则界面会一直停在「日历加载中…」
+                    _data = data ?? new PanelQueryResult { Configured = true };
+                    ok = true;
+                    Log.Info("日历面板：加载完成 事件=" + (_data.Events == null ? 0 : _data.Events.Count)
+                             + " 区间=" + from.ToString("yyyy-MM-dd") + "~" + to.ToString("yyyy-MM-dd")
+                             + " 源=" + (SourceKind ?? "?"));
+                    if (_status != null && _status.StartsWith("日历加载失败", StringComparison.Ordinal)) SetStatus(null);
+                }
+
+                SetLoadingUi(false);
+                RefreshCalendarChoices();
+                RenderMonth();
+                RenderDay();
+            }
+            catch (Exception ex)
+            {
+                Log.Error("日历面板：渲染失败 " + ex);
+            }
+            finally
+            {
+                if (ReferenceEquals(_loadTcs, tcs))
+                {
+                    _loadTcs = null;
+                    _loadTask = null;
+                }
+                tcs.TrySetResult(ok);
+            }
+        }
+
+        private void SetLoadingUi(bool loading)
+        {
+            if (LoadingHint == null) return;
+            LoadingHint.Visibility = loading ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        /// <summary>面板状态栏：一句话，null/空 = 收起。绝不弹窗（面板风格）。</summary>
+        private void SetStatus(string text)
+        {
+            _status = text;
+            if (StatusBarText == null) return;
+            StatusBarText.Text = text ?? string.Empty;
+            StatusBarText.Visibility = string.IsNullOrEmpty(text) ? Visibility.Collapsed : Visibility.Visible;
         }
 
         // ---------------- 交互 ----------------
@@ -343,21 +585,21 @@ namespace QuickNote.Cs.Views
         {
             _month = _month.AddMonths(-1);
             RenderMonth();
-            await ReloadAsync().ConfigureAwait(true);
+            await BeginLoadAsync().ConfigureAwait(true);
         }
 
         private async void OnNextClick(object sender, RoutedEventArgs e)
         {
             _month = _month.AddMonths(1);
             RenderMonth();
-            await ReloadAsync().ConfigureAwait(true);
+            await BeginLoadAsync().ConfigureAwait(true);
         }
 
         private async void OnTodayClick(object sender, RoutedEventArgs e)
         {
             _selected = DateTime.Today;
             _month = new DateTime(_selected.Year, _selected.Month, 1);
-            await ReloadAsync().ConfigureAwait(true);
+            await BeginLoadAsync().ConfigureAwait(true);
         }
 
         private void OnDayClick(object sender, RoutedEventArgs e)
@@ -458,23 +700,480 @@ namespace QuickNote.Cs.Views
             await QuickAddAsync().ConfigureAwait(true);
         }
 
+        private void OnAllDayChanged(object sender, RoutedEventArgs e)
+        {
+            UpdateTimeInputsEnabled();
+        }
+
+        /// <summary>
+        /// 卡X：日历列表刷新 —— 清掉目录缓存（7 天 TTL）后重新发现，再整面板重载。
+        /// 目录缓存的存在让「服务器上新增/改名日历」最多滞后 7 天，这个按钮就是那个手动出口。
+        /// </summary>
+        private async void OnRefreshCalendarsClick(object sender, RoutedEventArgs e)
+        {
+            var src = _source as PanelCalendarSource;
+            if (src == null)
+            {
+                ShowRefreshHint("当前数据源不支持刷新日历列表");
+                return;
+            }
+
+            if (RefreshButton != null) RefreshButton.IsEnabled = false;
+            try
+            {
+                bool supported = await src.RefreshCalendarsAsync().ConfigureAwait(true);
+                if (!supported)
+                {
+                    ShowRefreshHint("当前日历层没有目录缓存，无需刷新");
+                    return;
+                }
+
+                await ReloadAsync(true).ConfigureAwait(true);
+                int n = CalendarCombo == null ? 0 : CalendarCombo.Items.Count;
+                ShowRefreshHint("已重新发现：" + n + " 个日历");
+            }
+            catch (Exception ex)
+            {
+                Log.Error("日历面板：刷新日历列表失败 " + ex);
+                ShowRefreshHint("刷新失败：" + ex.Message);
+            }
+            finally
+            {
+                if (RefreshButton != null) RefreshButton.IsEnabled = true;
+            }
+        }
+
+        /// <summary>刷新结果提示：显示 4 秒后自动消失（不弹框，不打断记账）。</summary>
+        private async void ShowRefreshHint(string text)
+        {
+            if (RefreshHint == null) return;
+
+            RefreshHint.Text = text ?? string.Empty;
+            RefreshHint.Visibility = string.IsNullOrEmpty(text) ? Visibility.Collapsed : Visibility.Visible;
+            if (string.IsNullOrEmpty(text)) return;
+
+            await Task.Delay(4000).ConfigureAwait(true);
+            if (RefreshHint != null
+                && string.Equals(RefreshHint.Text, text, StringComparison.Ordinal))
+            {
+                RefreshHint.Text = string.Empty;
+                RefreshHint.Visibility = Visibility.Collapsed;
+            }
+        }
+
+        /// <summary>勾了「全天」就禁用两个时间框（全天 = 分钟制 -1）。</summary>
+        private void UpdateTimeInputsEnabled()
+        {
+            bool allDay = AllDayCheck == null || AllDayCheck.IsChecked == true;
+            if (StartTimeBox != null) StartTimeBox.IsEnabled = !allDay;
+            if (EndTimeBox != null) EndTimeBox.IsEnabled = !allDay;
+        }
+
+        /// <summary>解析 HH:mm / H:mm；空串成功但返回 -1（表示「没填」）。</summary>
+        private static bool TryParseMinute(string text, out int minute)
+        {
+            minute = -1;
+            string s = (text ?? string.Empty).Trim();
+            if (s.Length == 0) return true;
+
+            int colon = s.IndexOf(':');
+            if (colon <= 0 || colon >= s.Length - 1) return false;
+
+            int h, m;
+            if (!int.TryParse(s.Substring(0, colon), NumberStyles.None, CultureInfo.InvariantCulture, out h)) return false;
+            if (!int.TryParse(s.Substring(colon + 1), NumberStyles.None, CultureInfo.InvariantCulture, out m)) return false;
+            if (h < 0 || h > 23 || m < 0 || m > 59) return false;
+
+            minute = h * 60 + m;
+            return true;
+        }
+
+        /// <summary>按加载结果刷新日历下拉，尽量保住用户当前选择。</summary>
+        private void RefreshCalendarChoices()
+        {
+            if (CalendarCombo == null) return;
+
+            string keep = SelectedCalendarId();
+            if (string.IsNullOrEmpty(keep)) keep = DefaultCalendarId;
+
+            CalendarCombo.Items.Clear();
+            var calendars = _data == null ? null : _data.Calendars;
+            if (calendars == null || calendars.Count == 0)
+            {
+                CalendarCombo.IsEnabled = false;
+                return;
+            }
+
+            CalendarCombo.IsEnabled = true;
+            int pick = -1;
+            for (int i = 0; i < calendars.Count; i++)
+            {
+                string name = string.IsNullOrWhiteSpace(calendars[i].Name) ? calendars[i].Id : calendars[i].Name;
+                CalendarCombo.Items.Add(new ComboBoxItem { Content = name, Tag = calendars[i].Id });
+                if (!string.IsNullOrEmpty(keep) && string.Equals(calendars[i].Id, keep, StringComparison.Ordinal)) pick = i;
+            }
+            CalendarCombo.SelectedIndex = pick >= 0 ? pick : 0;
+        }
+
+        /// <summary>当前选中的日历 id；没选返回 null（= 交给数据源用默认）。</summary>
+        private string SelectedCalendarId()
+        {
+            if (CalendarCombo == null) return null;
+            var item = CalendarCombo.SelectedItem as ComboBoxItem;
+            return item == null ? null : (item.Tag as string);
+        }
+
+        private void ShowQuickAddHint(string message)
+        {
+            if (QuickAddHint == null) return;
+            QuickAddHint.Text = message ?? string.Empty;
+            QuickAddHint.Visibility = string.IsNullOrEmpty(message) ? Visibility.Collapsed : Visibility.Visible;
+        }
+
+        // ---------------- 卡Y：多选 ----------------
+
+        private void OnEventRowPreviewDown(object sender, MouseButtonEventArgs e)
+        {
+            var btn = sender as Button;
+            var item = btn == null ? null : btn.Tag as PanelEventItem;
+            if (item == null) return;
+
+            bool ctrl = (Keyboard.Modifiers & ModifierKeys.Control) != 0;
+            bool shift = (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
+            if (!ctrl && !shift) return;    // 普通左键 = 打开 md，交给 Click
+
+            if (ctrl) ToggleSelect(item);
+            else SelectRangeTo(item);
+            e.Handled = true;               // 多选时不要顺带打开 md
+        }
+
+        private void OnEventRowPreviewRightDown(object sender, MouseButtonEventArgs e)
+        {
+            var btn = sender as Button;
+            var item = btn == null ? null : btn.Tag as PanelEventItem;
+            if (item == null) return;
+            // 右键点在没选中的条目上 ⇒ 只选它（与资源管理器一致）
+            if (!_selection.Contains(item)) SelectOnly(item);
+        }
+
+        private void ToggleSelect(PanelEventItem item)
+        {
+            if (item == null) return;
+            if (_selection.Contains(item)) _selection.Remove(item);
+            else _selection.Add(item);
+            _anchor = item;
+            UpdateSelectionVisuals();
+        }
+
+        private void SelectOnly(PanelEventItem item)
+        {
+            _selection.Clear();
+            if (item != null) _selection.Add(item);
+            _anchor = item;
+            UpdateSelectionVisuals();
+        }
+
+        private void SelectRangeTo(PanelEventItem item)
+        {
+            if (item == null || _dayItems == null) return;
+            int to = _dayItems.IndexOf(item);
+            int from = _anchor == null ? to : _dayItems.IndexOf(_anchor);
+            if (to < 0) return;
+            if (from < 0) from = to;
+            if (from > to) { int t = from; from = to; to = t; }
+
+            _selection.Clear();
+            for (int i = from; i <= to; i++) _selection.Add(_dayItems[i]);
+            UpdateSelectionVisuals();
+        }
+
+        /// <summary>selftest 用：直接摆选择集（鼠标路径最终也落到同一份状态）。</summary>
+        internal void SelectItems(IList<PanelEventItem> items)
+        {
+            _selection.Clear();
+            if (items != null)
+            {
+                for (int i = 0; i < items.Count; i++) if (items[i] != null) _selection.Add(items[i]);
+            }
+            _anchor = _selection.Count > 0 ? _selection[_selection.Count - 1] : null;
+            UpdateSelectionVisuals();
+        }
+
+        private void UpdateSelectionVisuals()
+        {
+            if (EventList == null) return;
+            for (int i = 0; i < EventList.Children.Count; i++)
+            {
+                var btn = EventList.Children[i] as Button;
+                if (btn == null) continue;
+                var item = btn.Tag as PanelEventItem;
+                bool hit = item != null && _selection.Contains(item);
+                btn.Background = hit
+                    ? (Brush)Application.Current.Resources["SubtleFillColorSecondaryBrush"]
+                    : Brushes.Transparent;
+            }
+        }
+
+        // ---------------- 卡Y：编辑 / 删除 ----------------
+
+        /// <summary>能否改这条：必须是日历层合成源、有 uid、且不是 md-only 的 orphan。</summary>
+        private bool CanModify(PanelEventItem item)
+        {
+            if (item == null || string.IsNullOrEmpty(item.Uid)) return false;
+            if (!(_source is PanelCalendarSource)) return false;
+            return !string.Equals(item.Binding, "orphan", StringComparison.Ordinal);
+        }
+
+        private void OnEditMenuClick(object sender, RoutedEventArgs e)
+        {
+            var mi = sender as MenuItem;
+            var item = mi == null ? null : mi.Tag as PanelEventItem;
+            if (item == null) return;
+            var ignored = EditEventAsync(item);
+        }
+
+        private void OnDeleteMenuClick(object sender, RoutedEventArgs e)
+        {
+            var mi = sender as MenuItem;
+            var item = mi == null ? null : mi.Tag as PanelEventItem;
+            if (item == null) return;
+
+            var targets = new List<PanelEventItem>();
+            if (_selection.Count > 1 && _selection.Contains(item)) targets.AddRange(_selection);
+            else targets.Add(item);
+            var ignored = DeleteEventsAsync(targets);
+        }
+
+        /// <summary>弹出编辑对话框（预填当前值），确定后转发给数据源；取消什么都不做。</summary>
+        internal async Task<bool> EditEventAsync(PanelEventItem item)
+        {
+            if (!CanModify(item))
+            {
+                SetStatus("这条事件没有可写的日历，改不了（md-only）");
+                return false;
+            }
+
+            var dialog = new CalEventDialog(item, _data == null ? null : _data.Calendars, SelectedCalendarId());
+            Window owner = Window.GetWindow(this);
+            if (owner != null) dialog.Owner = owner;
+
+            bool? confirmed;
+            _modalDepth++;
+            try
+            {
+                confirmed = dialog.ShowDialog();
+            }
+            finally
+            {
+                _modalDepth--;
+            }
+            // 对话框关掉后把面板重新拿到前台（它刚才失焦过，别让「失焦即隐藏」把它收走）
+            try { if (owner != null) owner.Activate(); } catch (Exception) { }
+            if (confirmed != true) return false;
+
+            return await UpdateEventAsync(item, dialog.SummaryText, dialog.AllDay,
+                                          dialog.StartMinute, dialog.EndMinute).ConfigureAwait(true);
+        }
+
+        /// <summary>
+        /// 卡Y：把「改标题 / 改时间」落到日历层。失败只写状态栏 + Log.Error（面板不弹窗、不崩）。
+        /// </summary>
+        internal async Task<bool> UpdateEventAsync(PanelEventItem item, string summary,
+                                                   bool allDay, int startMinute, int endMinute)
+        {
+            if (!CanModify(item))
+            {
+                SetStatus("这条事件没有可写的日历，改不了（md-only）");
+                return false;
+            }
+
+            var src = _source as PanelCalendarSource;
+            try
+            {
+                await src.UpdateAsync(item.Uid, item.Date, summary, allDay, startMinute, endMinute)
+                         .ConfigureAwait(true);
+                SetStatus("已保存：" + (summary ?? string.Empty));
+                Log.Info("日历面板：事件已更新 uid=" + item.Uid);
+                await ReloadAsync(true).ConfigureAwait(true);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Log.Error("日历面板：保存事件失败 uid=" + item.Uid + "：" + ex);
+                SetStatus("保存失败：" + ex.Message);
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// 卡Y：删除当前选中的事件（单条 / 多条同一入口，只确认一次）。
+        /// 返回真正删掉的条数；失败只报状态栏，不再往下删。
+        /// </summary>
+        internal Task<int> DeleteSelectedAsync()
+        {
+            var targets = new List<PanelEventItem>(_selection);
+            return DeleteEventsAsync(targets);
+        }
+
+        internal async Task<int> DeleteEventsAsync(IList<PanelEventItem> items)
+        {
+            if (items == null || items.Count == 0)
+            {
+                SetStatus("没有选中事件");
+                return 0;
+            }
+            if (!(_source is PanelCalendarSource))
+            {
+                SetStatus("当前数据源不支持删除");
+                return 0;
+            }
+
+            string message = items.Count == 1
+                ? "确定删除该事件？"
+                : "确定删除选中的 " + items.Count + " 个事件？";
+            if (!Confirm(message))
+            {
+                SetStatus("已取消删除");
+                return 0;
+            }
+
+            var src = _source as PanelCalendarSource;
+            int done = 0;
+            for (int i = 0; i < items.Count; i++)
+            {
+                PanelEventItem item = items[i];
+                if (item == null || string.IsNullOrEmpty(item.Uid))
+                {
+                    SetStatus("有事件没有 id，跳过");
+                    continue;
+                }
+                try
+                {
+                    await src.DeleteAsync(item.Uid).ConfigureAwait(true);
+                    done++;
+                    Log.Info("日历面板：已删除事件 uid=" + item.Uid);
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("日历面板：删除事件失败 uid=" + item.Uid + "：" + ex);
+                    SetStatus("删除失败：" + ex.Message);
+                    return done;
+                }
+            }
+
+            if (done > 0)
+            {
+                _selection.Clear();
+                SetStatus("已删除 " + done + " 个事件");
+                await ReloadAsync(true).ConfigureAwait(true);
+            }
+            return done;
+        }
+
+        private bool Confirm(string message)
+        {
+            ConfirmCount++;
+            Func<string, bool> ask = ConfirmRequested;
+            if (ask != null) return ask(message);
+
+            Window owner = Window.GetWindow(this);
+            MessageBoxResult result;
+            _modalDepth++;
+            try
+            {
+                result = owner == null
+                    ? MessageBox.Show(message, "QuickNote", MessageBoxButton.YesNo, MessageBoxImage.Question)
+                    : MessageBox.Show(owner, message, "QuickNote", MessageBoxButton.YesNo, MessageBoxImage.Question);
+            }
+            finally
+            {
+                _modalDepth--;
+            }
+            return result == MessageBoxResult.Yes;
+        }
+
+        // ---------------- 记一笔 ----------------
+
+        /// <summary>
+        /// selftest 用：摆好输入（日期 / 全天 / 时间）再跑一次「记一笔」。
+        /// 返回 true = 成功（<see cref="QuickAddAsync"/> 成功后会把输入框清空）。
+        /// </summary>
+        internal async Task<bool> QuickAddForTestAsync(string summary, string date, bool allDay,
+                                                      string startText, string endText)
+        {
+            DateTime day;
+            if (DateTime.TryParseExact(date ?? string.Empty, "yyyy-MM-dd", CultureInfo.InvariantCulture,
+                                       DateTimeStyles.None, out day))
+            {
+                _selected = day;
+            }
+
+            if (QuickAddBox != null) QuickAddBox.Text = summary ?? string.Empty;
+            if (AllDayCheck != null) AllDayCheck.IsChecked = allDay;
+            UpdateTimeInputsEnabled();
+            if (StartTimeBox != null) StartTimeBox.Text = startText ?? string.Empty;
+            if (EndTimeBox != null) EndTimeBox.Text = endText ?? string.Empty;
+
+            ShowQuickAddHint(null);
+            await QuickAddAsync().ConfigureAwait(true);
+
+            return QuickAddBox != null && string.IsNullOrEmpty(QuickAddBox.Text);
+        }
+
         private async Task QuickAddAsync()
         {
             string summary = (QuickAddBox.Text ?? string.Empty).Trim();
             if (summary.Length == 0) return;
             if (_source == null) { Log.Warn("日历面板：没有数据源，记一笔被忽略"); return; }
 
+            bool allDay = AllDayCheck == null || AllDayCheck.IsChecked == true;
+            int startMin = EventTime.AllDayMinute;
+            int endMin = EventTime.AllDayMinute;
+            if (!allDay)
+            {
+                int s;
+                if (!TryParseMinute(StartTimeBox == null ? null : StartTimeBox.Text, out s) || s < 0)
+                {
+                    ShowQuickAddHint("开始时间格式不对：要 24 小时制的 HH:mm，例如 09:30");
+                    return;
+                }
+
+                string endText = ((EndTimeBox == null ? null : EndTimeBox.Text) ?? string.Empty).Trim();
+                int e;
+                if (endText.Length == 0)
+                {
+                    e = s + 60;                                  // 留空 = 默认 1 小时
+                }
+                else if (!TryParseMinute(endText, out e) || e < 0)
+                {
+                    ShowQuickAddHint("结束时间格式不对：要 24 小时制的 HH:mm，例如 10:30");
+                    return;
+                }
+                if (e <= s) e = s + 60;
+                startMin = s;
+                endMin = Math.Min(e, 24 * 60 - 1);
+            }
+            ShowQuickAddHint(null);
+
+            string calendarId = SelectedCalendarId();
             try
             {
                 string date = _selected.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-                string uid = await _source.CreateAsync(date, summary, null).ConfigureAwait(true);
-                Log.Info("日历面板：记一笔成功 date=" + date + " uid=" + uid + " summary=" + summary);
+                var concrete = _source as PanelCalendarSource;
+                string uid = concrete != null
+                    ? await concrete.CreateAsync(date, summary, calendarId, startMin, endMin).ConfigureAwait(true)
+                    : await _source.CreateAsync(date, summary, calendarId).ConfigureAwait(true);
+
+                Log.Info("日历面板：记一笔成功 date=" + date + " uid=" + uid + " summary=" + summary
+                         + " startMin=" + startMin + " endMin=" + endMin
+                         + " cal=" + (string.IsNullOrEmpty(calendarId) ? "<默认>" : calendarId));
                 QuickAddBox.Text = string.Empty;
-                await ReloadAsync().ConfigureAwait(true);
+                await ReloadAsync(true).ConfigureAwait(true);
             }
             catch (Exception ex)
             {
                 Log.Error("日历面板：记一笔失败 " + ex);
+                ShowQuickAddHint("记一笔失败：" + ex.Message);
             }
         }
     }

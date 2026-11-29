@@ -1,13 +1,16 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Threading;
 using FileStore;
 using QuickNote.Cs.Services;
 
@@ -24,6 +27,22 @@ namespace QuickNote.Cs.Views
 
         public string Name { get; private set; }
         public string Saved { get; private set; }
+    }
+
+    /// <summary>
+    /// 卡U §2.3：树上「活跃临时标签」那一条（来自 <c>TabManager.Documents</c> 里 IsScratch 且非 IsDraft 的标签）。
+    /// 只是一份展示快照，不持有 TabDocument —— 树不该反向依赖标签状态机。
+    /// </summary>
+    public sealed class ScratchTabItem
+    {
+        public ScratchTabItem(string name, bool dirty)
+        {
+            Name = name ?? string.Empty;
+            Dirty = dirty;
+        }
+
+        public string Name { get; private set; }
+        public bool Dirty { get; private set; }
     }
 
     /// <summary>
@@ -50,6 +69,18 @@ namespace QuickNote.Cs.Views
         /// <summary>temp_cache 的 key（仅临时条目）。</summary>
         public string TempKey { get; internal set; }
 
+        /// <summary>卡U §2.3：这是「活跃临时标签」（IsScratch 且非 IsDraft），双击 = 切到那个标签。</summary>
+        public bool IsScratchTab { get; internal set; }
+
+        /// <summary>卡U §2.3：活跃临时标签的显示名（对应 TabDocument.BaseHeader）。</summary>
+        public string ScratchKey { get; internal set; }
+
+        /// <summary>卡U §2.3：这是 <c>data\__unsaved_*.md</c> 存档，双击 = 打开为临时标签。</summary>
+        public bool IsUnsavedArchive { get; internal set; }
+
+        /// <summary>卡U §2.3：存档的绝对路径（「删除存档」直接删它）。</summary>
+        public string UnsavedPath { get; internal set; }
+
         /// <summary>已加载的子项数（selftest 断言用）。</summary>
         public int ChildCount
         {
@@ -66,18 +97,47 @@ namespace QuickNote.Cs.Views
     ///
     ///   本地 —— IFileStore.CreateLocal(cfg.localRoot)
     ///   远端 —— IFileStore.CreateWebDav(...)，未配置时显示「未配置」且不可展开
-    ///   临时 —— 列出配置 temp_cache 里已存在的条目（TTL 清理属域 1，不在本卡）
+    ///   临时 —— **卡U §2.3 起三类并列**（以前只看 temp_cache，退出存档完全看不见）：
+    ///           ① 活跃临时标签（TabManager 里 IsScratch 且非 IsDraft）→ 名称 + (未保存)
+    ///           ② 未保存存档 <c>data\__unsaved_*.md</c>            → 名称 + [存档]
+    ///           ③ 缓存条目（配置 temp_cache）                      → 名称 + [缓存]
     ///
     /// 懒加载：节点首次展开才 ListAsync；右键 9 项的动作全部走 IFileStore，不自己写文件 IO。
+    /// 例外：临时根的「删除存档」删的是 data 目录里的存档文件，不走任何后端（它们不属于用户的笔记树）。
     /// </summary>
     public partial class FileTreePane : UserControl
     {
+        /// <summary>与 <c>TabManager.UnsavedFilePattern</c> 同一个口径（这里不引用标签状态机，避免反向依赖）。</summary>
+        private static readonly Regex UnsavedArchivePattern =
+            new Regex(@"^__unsaved_(\d{8}_\d{6})_(.+)\.md$", RegexOptions.Compiled);
+
+        // ---- 卡VW：树内过滤（过滤即检索，用结果重建一棵带祖先链的树）----
+        /// <summary>单个根的命中上限；超过就截断并在状态栏说「已截断」。</summary>
+        internal const int FilterHitLimit = 200;
+        /// <summary>远端递归深度上限（列到第 4 层，第 5 层不进入）。</summary>
+        internal const int FilterRemoteDepth = 4;
+
         private readonly List<TempCacheItem> _tempEntries = new List<TempCacheItem>();
+        private readonly DispatcherTimer _filterDebounce;
+        private CancellationTokenSource _filterCts;
+        private List<TreeViewItem> _filterSavedItems;   // 过滤前的三个根（复位时原样放回，不重新拉）
+        private bool _filterActive;
+        private int _filterSearchCount;
+        private int _filterHitCount;
+        private int _filterNodeCount;
 
         public FileTreePane()
         {
             InitializeComponent();
             TreeContextMenu.Opened += OnContextMenuOpened;
+
+            _filterDebounce = new DispatcherTimer();
+            _filterDebounce.Tick += delegate
+            {
+                _filterDebounce.Stop();
+                Run(ApplyFilterNowAsync());
+            };
+            if (FilterPlaceholder != null) FilterPlaceholder.Visibility = Visibility.Visible;
         }
 
         /// <summary>双击 / 「打开」后的出口：(后端, 相对路径, 显示名)。由 EditorWindow 接到 TabManager。</summary>
@@ -98,9 +158,6 @@ namespace QuickNote.Cs.Views
         /// <summary>卡L D6-14：临时条目唯一命中时，用绝对路径打开（EditorWindow 走 OpenPath）。</summary>
         public Action<string> TempEntryOpenRequested { get; set; }
 
-        /// <summary>卡L D6-14：多命中时打开文件搜索弹窗并预填关键词。</summary>
-        public Action<string> TempEntrySearchPopupRequested { get; set; }
-
         /// <summary>
         /// 卡L D6-14：Everything 查询入口（selftest 注入假结果；null = 走真实 <see cref="EverythingSdk"/>）。
         /// </summary>
@@ -108,6 +165,20 @@ namespace QuickNote.Cs.Views
 
         /// <summary>状态栏出口。</summary>
         public Action<string> StatusSink { get; set; }
+
+        // ---------------------------------------------------------------- 卡U §2.3：临时根的三类来源
+
+        /// <summary>活跃临时标签的快照来源（EditorWindow 接到 <c>TabManager.Documents</c>；null = 不显示这一类）。</summary>
+        public Func<IEnumerable<ScratchTabItem>> ScratchTabsSource { get; set; }
+
+        /// <summary><c>data</c> 目录（存放 <c>__unsaved_*.md</c>）；null/空 = 不显示存档这一类。</summary>
+        public string UnsavedDir { get; set; }
+
+        /// <summary>双击「(未保存)」节点 → 切到那个临时标签（参数 = 标签显示名）。</summary>
+        public Action<string> ScratchTabActivateRequested { get; set; }
+
+        /// <summary>双击「[存档]」节点 → 打开为临时标签（参数 = 存档绝对路径）。</summary>
+        public Action<string> UnsavedArchiveOpenRequested { get; set; }
 
         /// <summary>true = 不弹确认框（selftest）。</summary>
         public bool SuppressPrompts { get; set; }
@@ -122,6 +193,460 @@ namespace QuickNote.Cs.Views
             get { return Tree; }
         }
 
+        // ---------------------------------------------------------------- 卡VW：树内过滤（过滤即检索）
+
+        /// <summary>过滤框本体（selftest 按逻辑树找控件用）。</summary>
+        internal TextBox FilterBoxForTest { get { return FilterBox; } }
+
+        /// <summary>防抖间隔（ms）。默认 300；selftest 可调小。</summary>
+        public int FilterDebounceMilliseconds { get; set; }
+
+        /// <summary>当前是否处于「结果树」状态（过滤生效中）。</summary>
+        public bool FilterActive { get { return _filterActive; } }
+
+        /// <summary>累计发起过多少次检索（selftest 数防抖是否合并）。</summary>
+        public int FilterSearchCount { get { return _filterSearchCount; } }
+
+        /// <summary>最近一次结果的文件节点数（≤ <see cref="FilterHitLimit"/>）。</summary>
+        public int FilterHitCount { get { return _filterHitCount; } }
+
+        /// <summary>最近一次结果树建出来的节点总数（含祖先目录）。</summary>
+        public int FilterNodeCount { get { return _filterNodeCount; } }
+
+        /// <summary>过滤框文本（读写都走同一条防抖链；写空串 = 立即复位）。</summary>
+        public string FilterText
+        {
+            get { return FilterBox == null ? string.Empty : (FilterBox.Text ?? string.Empty); }
+            set { if (FilterBox != null) FilterBox.Text = value ?? string.Empty; }
+        }
+
+        /// <summary>把关键词塞进过滤框（与手输同一条链：防抖 → 检索 → 结果落地）。</summary>
+        public void FilterByKeyword(string keyword)
+        {
+            FilterText = keyword;
+        }
+
+        private void OnFilterTextChanged(object sender, TextChangedEventArgs e)
+        {
+            if (FilterPlaceholder != null)
+            {
+                bool empty = string.IsNullOrEmpty(FilterBox.Text);
+                FilterPlaceholder.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
+            }
+
+            if (string.IsNullOrWhiteSpace(FilterBox.Text))
+            {
+                // 清空 = 立即复位：不等 300ms，也不再发一次检索
+                ResetFilter();
+                return;
+            }
+
+            _filterDebounce.Stop();
+            int ms = FilterDebounceMilliseconds > 0 ? FilterDebounceMilliseconds : 300;
+            _filterDebounce.Interval = TimeSpan.FromMilliseconds(ms);
+            _filterDebounce.Start();
+        }
+
+        /// <summary>Esc：清空过滤（与「手动删空」同一个出口）。返回 true = 这次按键被吃掉了。</summary>
+        internal bool TryHandleFilterKey(Key key)
+        {
+            if (key != Key.Escape) return false;
+            if (string.IsNullOrEmpty(FilterText)) return false;
+            ResetFilter();
+            return true;
+        }
+
+        private void OnFilterKeyDown(object sender, KeyEventArgs e)
+        {
+            if (TryHandleFilterKey(e.Key)) e.Handled = true;
+        }
+
+        /// <summary>
+        /// 复位：把过滤前那三个根原样放回 Tree.Items（**不重新拉一次** —— 远端会卡死）。
+        /// 幂等：反复调用只做第一次。
+        /// </summary>
+        public void ResetFilter()
+        {
+            _filterDebounce.Stop();
+
+            var cts = _filterCts;
+            _filterCts = null;
+            if (cts != null)
+            {
+                try { cts.Cancel(); } catch { }
+                try { cts.Dispose(); } catch { }
+            }
+
+            if (FilterBox != null && !string.IsNullOrEmpty(FilterBox.Text))
+            {
+                FilterBox.Text = string.Empty;   // 会再进来一次，下面幂等
+            }
+
+            if (!_filterActive) return;
+
+            _filterActive = false;
+            Tree.Items.Clear();
+            if (_filterSavedItems != null)
+            {
+                foreach (TreeViewItem item in _filterSavedItems) Tree.Items.Add(item);
+            }
+            _filterSavedItems = null;
+            _filterHitCount = 0;
+            _filterNodeCount = 0;
+
+            Log.Info("FileTreePane：过滤已清空，恢复原树（未重新拉取）");
+            Report("过滤已清空");
+        }
+
+        /// <summary>
+        /// 立即跑一次检索（跳过防抖；selftest 与防抖计时器共用）。只有最后一次的结果会落地：
+        /// 新检索先 Cancel 旧的 CancellationTokenSource，落地前再比一次「我还是不是最新的」。
+        /// </summary>
+        public async Task ApplyFilterNowAsync()
+        {
+            _filterDebounce.Stop();
+
+            string keyword = (FilterText ?? string.Empty).Trim();
+            if (keyword.Length == 0)
+            {
+                ResetFilter();
+                return;
+            }
+
+            var previous = _filterCts;
+            var cts = new CancellationTokenSource();
+            _filterCts = cts;
+            if (previous != null)
+            {
+                try { previous.Cancel(); } catch { }
+                try { previous.Dispose(); } catch { }
+            }
+
+            _filterSearchCount++;
+            Report("检索中…");
+
+            var hits = new List<FilterHit>();
+            bool truncated = false;
+            string error = null;
+
+            try
+            {
+                truncated = await CollectHitsAsync(keyword, hits, cts.Token).ConfigureAwait(true);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message ?? ex.GetType().Name;
+                Log.Warn("FileTreePane：过滤「" + keyword + "」失败：" + ex);
+                Report("检索失败：" + error);
+            }
+
+            // 只有最后一次结果落地：被取消 / 已经被更新的检索顶掉，一律丢弃
+            if (cts.IsCancellationRequested || !ReferenceEquals(_filterCts, cts)) return;
+
+            if (error != null)
+            {
+                // 不许静默变空树：保留上一次的结果树与计数，只在状态栏说清楚
+                return;
+            }
+
+            RenderFilterResults(hits);
+            _filterHitCount = hits.Count;
+
+            if (hits.Count == 0)
+            {
+                Report("无匹配");
+            }
+            else if (truncated)
+            {
+                Report("过滤「" + keyword + "」：已截断，只显示前 " + FilterHitLimit + " 条");
+            }
+            else
+            {
+                Report("过滤「" + keyword + "」：" + hits.Count + " 条");
+            }
+
+            Log.Info("FileTreePane：过滤「" + keyword + "」→ " + hits.Count + " 条"
+                     + (truncated ? "（已截断）" : string.Empty));
+        }
+
+        /// <summary>一条命中：哪个后端、相对路径、显示名。</summary>
+        private sealed class FilterHit
+        {
+            public IFileStore Store;
+            public string Path;      // 相对后端根，正斜杠
+            public string Name;
+            public FilterGroup Group;
+            /// <summary>临时根专用：直接复用树上那个节点（它没有相对路径，靠 IsTempEntry / IsScratchTab 等标记定位）。</summary>
+            public FileTreeNode Node;
+        }
+
+        private enum FilterGroup { Local, Remote, Temp }
+
+        /// <summary>
+        /// 三个根按各自规矩取命中：本地走 <see cref="ILocalNameSearch"/>，远端走 IFileStore 递归（≤4 层），
+        /// 临时只过滤已加载项（不落盘）。返回 true = 触到上限被截断。
+        /// </summary>
+        private async Task<bool> CollectHitsAsync(string keyword, List<FilterHit> hits, CancellationToken ct)
+        {
+            bool truncated = false;
+
+            // ① 本地：Everything 优先，没装就枚举（都封在 ILocalNameSearch 里）
+            if (LocalRoot != null && LocalRoot.Store != null)
+            {
+                string root = LocalRoot.Store.Root;
+                if (!string.IsNullOrEmpty(root) && Path.IsPathRooted(root))
+                {
+                    ILocalNameSearch search = LocalNameSearch.Create(root);
+                    IReadOnlyList<string> found = await search.FindAsync(keyword, FilterHitLimit, ct)
+                        .ConfigureAwait(true);
+
+                    foreach (string abs in found)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        string rel = ToRelative(root, abs);
+                        if (rel.Length == 0) continue;
+                        hits.Add(new FilterHit
+                        {
+                            Store = LocalRoot.Store,
+                            Path = rel,
+                            Name = System.IO.Path.GetFileName(abs),
+                            Group = FilterGroup.Local
+                        });
+                        if (hits.Count >= FilterHitLimit) { truncated = true; break; }
+                    }
+                }
+                else
+                {
+                    Log.Warn("FileTreePane：本地根不是文件系统路径，过滤跳过它：" + (root ?? "<null>"));
+                }
+            }
+
+            // ② 远端：IFileStore 递归，深度 ≤4、结果 ≤200
+            if (!truncated && RemoteRoot != null && RemoteRoot.Store != null)
+            {
+                truncated = await CollectRemoteAsync(RemoteRoot.Store, keyword, hits, ct).ConfigureAwait(true);
+            }
+
+            // ③ 临时：只过滤 temp_cache + __unsaved_* + 活跃临时标签这三类已加载项
+            if (!truncated && TempRoot != null && TempRoot.Item != null)
+            {
+                foreach (object o in TempRoot.Item.Items)
+                {
+                    var item = o as TreeViewItem;
+                    var node = item == null ? null : item.Tag as FileTreeNode;
+                    if (node == null || string.IsNullOrWhiteSpace(node.Name)) continue;
+                    if (node.Name.IndexOf(keyword, StringComparison.OrdinalIgnoreCase) < 0) continue;
+
+                    hits.Add(new FilterHit
+                    {
+                        Store = node.Store,
+                        Path = node.Path ?? string.Empty,
+                        Name = node.Name,
+                        Group = FilterGroup.Temp,
+                        Node = node
+                    });
+                    if (hits.Count >= FilterHitLimit) { truncated = true; break; }
+                }
+            }
+
+            return truncated;
+        }
+
+        private async Task<bool> CollectRemoteAsync(IFileStore store, string keyword, List<FilterHit> hits,
+                                                    CancellationToken ct)
+        {
+            var queue = new Queue<Tuple<string, int>>();
+            queue.Enqueue(Tuple.Create(string.Empty, 0));
+
+            while (queue.Count > 0)
+            {
+                ct.ThrowIfCancellationRequested();
+                Tuple<string, int> current = queue.Dequeue();
+                if (current.Item2 >= FilterRemoteDepth) continue;
+
+                IReadOnlyList<FileEntry> entries;
+                try
+                {
+                    entries = await store.ListAsync(current.Item1, ct).ConfigureAwait(true);
+                }
+                catch (Exception ex)
+                {
+                    Log.Warn("FileTreePane：远端列目录失败 " + current.Item1 + "：" + ex.Message);
+                    Report("远端列目录失败：" + ex.Message);
+                    continue;
+                }
+
+                foreach (FileEntry entry in entries)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (entry.IsDirectory)
+                    {
+                        queue.Enqueue(Tuple.Create(entry.Path, current.Item2 + 1));
+                        continue;
+                    }
+                    if (entry.Name.IndexOf(keyword, StringComparison.OrdinalIgnoreCase) < 0) continue;
+
+                    hits.Add(new FilterHit
+                    {
+                        Store = store,
+                        Path = (entry.Path ?? string.Empty).Replace('\\', '/').Trim('/'),
+                        Name = entry.Name,
+                        Group = FilterGroup.Remote
+                    });
+                    if (hits.Count >= FilterHitLimit) return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>把命中列表渲染成结果树：每个有命中的根一条，祖先链合并去重、可展开。</summary>
+        private void RenderFilterResults(List<FilterHit> hits)
+        {
+            if (!_filterActive)
+            {
+                _filterSavedItems = new List<TreeViewItem>();
+                foreach (object o in Tree.Items)
+                {
+                    var item = o as TreeViewItem;
+                    if (item != null) _filterSavedItems.Add(item);
+                }
+                _filterActive = true;
+            }
+
+            Tree.Items.Clear();
+            _filterNodeCount = 0;
+
+            TreeViewItem localItem = AddGroupRoot(hits, FilterGroup.Local, "本地");
+            TreeViewItem remoteItem = AddGroupRoot(hits, FilterGroup.Remote, "远端");
+            TreeViewItem tempItem = AddGroupRoot(hits, FilterGroup.Temp, "临时");
+
+            if (localItem != null) Tree.Items.Add(localItem);
+            if (remoteItem != null) Tree.Items.Add(remoteItem);
+            if (tempItem != null) Tree.Items.Add(tempItem);
+
+            Log.Info("FileTreePane：结果树已建（根=" + Tree.Items.Count + " 节点=" + _filterNodeCount + "）");
+        }
+
+        private TreeViewItem AddGroupRoot(List<FilterHit> hits, FilterGroup group, string label)
+        {
+            TreeViewItem rootItem = null;
+            IFileStore store = null;
+
+            foreach (FilterHit hit in hits)
+            {
+                if (hit.Group != group) continue;
+
+                if (rootItem == null)
+                {
+                    store = hit.Store;
+                    var rootNode = new FileTreeNode
+                    {
+                        Store = store,
+                        Path = string.Empty,
+                        Name = label,
+                        IsDirectory = true,
+                        IsRoot = true
+                    };
+                    rootItem = new TreeViewItem
+                    {
+                        Header = label,
+                        Tag = rootNode,
+                        ToolTip = "过滤结果",
+                        IsExpanded = true
+                    };
+                    rootNode.Item = rootItem;
+                    _filterNodeCount++;
+                }
+
+                if (hit.Node != null)
+                {
+                    // 临时条目没有相对路径：直接把原节点挂上来（双击语义仍按 IsScratchTab /
+                    // IsUnsavedArchive / IsTempEntry 走，不会被当成普通文件）
+                    rootItem.Items.Add(new TreeViewItem
+                    {
+                        Header = hit.Node.Name,
+                        Tag = hit.Node,
+                        ToolTip = "临时"
+                    });
+                    _filterNodeCount++;
+                }
+                else
+                {
+                    AddChain(rootItem, hit.Store ?? store, hit.Path);
+                }
+            }
+
+            return rootItem;
+        }
+
+        /// <summary>把「相对路径」作为祖先链挂到 parent 上；同一条目录只出现一次（不同命中共享）。</summary>
+        private void AddChain(TreeViewItem parent, IFileStore store, string rel)
+        {
+            string path = (rel ?? string.Empty).Replace('\\', '/').Trim('/');
+            if (path.Length == 0) return;
+
+            string[] segments = path.Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
+            TreeViewItem cursor = parent;
+            string acc = string.Empty;
+
+            for (int i = 0; i < segments.Length; i++)
+            {
+                acc = acc.Length == 0 ? segments[i] : acc + "/" + segments[i];
+                bool leaf = i == segments.Length - 1;
+
+                TreeViewItem existing = FindChildByPath(cursor, acc);
+                if (existing == null)
+                {
+                    var node = new FileTreeNode
+                    {
+                        Store = store,
+                        Path = acc,
+                        Name = segments[i],
+                        IsDirectory = !leaf,
+                        Loaded = leaf
+                    };
+                    existing = new TreeViewItem
+                    {
+                        Header = segments[i],
+                        Tag = node,
+                        ToolTip = leaf ? acc : "目录",
+                        IsExpanded = true
+                    };
+                    node.Item = existing;
+                    cursor.Items.Add(existing);
+                    _filterNodeCount++;
+                }
+
+                cursor = existing;
+            }
+        }
+
+        private static TreeViewItem FindChildByPath(TreeViewItem parent, string path)
+        {
+            foreach (object o in parent.Items)
+            {
+                var item = o as TreeViewItem;
+                var node = item == null ? null : item.Tag as FileTreeNode;
+                if (node == null) continue;
+                if (string.Equals(node.Path, path, StringComparison.Ordinal)) return item;
+            }
+            return null;
+        }
+
+        /// <summary>绝对路径 → 相对当前本地根的正斜杠路径（不在根下返回空串）。</summary>
+        private static string ToRelative(string root, string abs)
+        {
+            string prefix = LocalNameSearch.NormalizeRoot(root);
+            if (!LocalNameSearch.UnderRoot(prefix, abs)) return string.Empty;
+            string rel = abs.Substring(prefix.Length).Trim('\\', '/');
+            return rel.Replace('\\', '/');
+        }
+
         // ---------------------------------------------------------------- 组装三根
 
         /// <summary>
@@ -130,6 +655,9 @@ namespace QuickNote.Cs.Views
         /// </summary>
         public void Configure(IFileStore local, IFileStore remote, IEnumerable<TempCacheItem> temp)
         {
+            // 过滤态下重建三根：先把过滤复位（否则 _filterSavedItems 指着即将被扔掉的老根）
+            ResetFilter();
+
             _tempEntries.Clear();
             if (temp != null) _tempEntries.AddRange(temp);
 
@@ -195,26 +723,14 @@ namespace QuickNote.Cs.Views
             {
                 Header = "临时",
                 Tag = node,
-                ToolTip = "temp_cache 里已存在的条目（TTL 清理属域 1）"
+                ToolTip = "临时标签(未保存) / 未保存存档[存档] / 缓存条目[缓存]"
             };
             node.Item = item;
             node.Loaded = true;
 
-            if (_tempEntries.Count == 0)
-            {
-                item.Items.Add(new TreeViewItem
-                {
-                    Header = "（暂无缓存）",
-                    IsEnabled = false
-                });
-            }
-            else
-            {
-                foreach (var entry in _tempEntries)
-                {
-                    item.Items.Add(CreateTempEntryItem(entry));
-                }
-            }
+            // 卡U §2.3：三类并列 —— 之前的实现只读 temp_cache，退出存档在树里完全不可见
+            TempRoot = node;
+            RebuildTempRoot();
 
             return node;
         }
@@ -230,10 +746,52 @@ namespace QuickNote.Cs.Views
             };
 
             string header = string.IsNullOrEmpty(entry.Saved)
-                ? entry.Name
-                : entry.Name + "（" + entry.Saved + "）";
+                ? entry.Name + " [缓存]"
+                : entry.Name + "（" + entry.Saved + "） [缓存]";
 
             var item = new TreeViewItem { Header = header, Tag = node, ToolTip = entry.Name };
+            node.Item = item;
+            return item;
+        }
+
+        /// <summary>卡U §2.3：「(未保存)」节点 —— 当前打开的临时标签（它们还没有磁盘落点）。</summary>
+        private TreeViewItem CreateScratchTabItem(ScratchTabItem scratch)
+        {
+            var node = new FileTreeNode
+            {
+                Name = scratch.Name,
+                IsScratchTab = true,
+                ScratchKey = scratch.Name,
+                IsDirectory = false
+            };
+
+            var item = new TreeViewItem
+            {
+                Header = scratch.Name + " (未保存)",
+                Tag = node,
+                ToolTip = "当前打开的临时标签（退出时静默存档到 data\\__unsaved_*.md）"
+            };
+            node.Item = item;
+            return item;
+        }
+
+        /// <summary>卡U §2.3：「[存档]」节点 —— <c>data\__unsaved_*.md</c> 里的退出存档。</summary>
+        private TreeViewItem CreateUnsavedArchiveItem(string fullPath, string displayName)
+        {
+            var node = new FileTreeNode
+            {
+                Name = Path.GetFileName(fullPath),
+                IsUnsavedArchive = true,
+                UnsavedPath = fullPath,
+                IsDirectory = false
+            };
+
+            var item = new TreeViewItem
+            {
+                Header = displayName + " [存档]",
+                Tag = node,
+                ToolTip = fullPath
+            };
             node.Item = item;
             return item;
         }
@@ -429,6 +987,48 @@ namespace QuickNote.Cs.Views
                 return;
             }
 
+            // 卡U §2.3：活跃临时标签 → 切到那个标签（不新建、不读盘）
+            if (node.IsScratchTab)
+            {
+                var activate = ScratchTabActivateRequested;
+                if (activate == null)
+                {
+                    Report("未接入标签切换：" + node.ScratchKey);
+                }
+                else
+                {
+                    try { activate(node.ScratchKey); }
+                    catch (Exception ex)
+                    {
+                        Log.Warn("FileTreePane：切到临时标签失败 " + node.ScratchKey + "：" + ex.Message);
+                        Report("切到临时标签失败：" + ex.Message);
+                    }
+                }
+                e.Handled = true;
+                return;
+            }
+
+            // 卡U §2.3：未保存存档 → 打开为临时标签
+            if (node.IsUnsavedArchive)
+            {
+                var openArchive = UnsavedArchiveOpenRequested;
+                if (openArchive == null)
+                {
+                    Report("未接入存档打开：" + node.Name);
+                }
+                else
+                {
+                    try { openArchive(node.UnsavedPath); }
+                    catch (Exception ex)
+                    {
+                        Log.Warn("FileTreePane：打开存档失败 " + node.UnsavedPath + "：" + ex.Message);
+                        Report("打开存档失败：" + ex.Message);
+                    }
+                }
+                e.Handled = true;
+                return;
+            }
+
             // 卡L D6-14：临时条目双击 = Everything 定位打开（不是建标签）
             if (node.IsTempEntry)
             {
@@ -467,6 +1067,8 @@ namespace QuickNote.Cs.Views
             CtxOpenLocation.IsEnabled = node != null && node.Store != null && node.Store.Root != null
                                         && Path.IsPathRooted(node.Store.Root);
             CtxDeleteCache.IsEnabled = node != null && node.IsTempEntry;
+            // 卡U §2.3：「删除存档」只对 __unsaved_*.md 节点亮
+            CtxDeleteArchive.IsEnabled = node != null && node.IsUnsavedArchive;
         }
 
         // ---------------------------------------------------------------- 右键菜单 handler
@@ -635,6 +1237,56 @@ namespace QuickNote.Cs.Views
             }
         }
 
+        private void OnCtxDeleteArchiveClick(object sender, RoutedEventArgs e)
+        {
+            InvokeDeleteArchive(SelectedNode());
+        }
+
+        /// <summary>
+        /// 卡U §2.3：删除一条未保存存档（右键「删除存档」）。
+        /// 存档在 <c>data</c> 里、不属于任何后端，所以直接走 File.Delete（**需确认**）。
+        /// 删不掉必须 Log.Warn + 状态栏，绝不静默（护栏 3）；成功/失败都重建临时根让树跟上。
+        /// </summary>
+        internal bool InvokeDeleteArchive(FileTreeNode node)
+        {
+            if (node == null || !node.IsUnsavedArchive) return false;
+
+            string path = node.UnsavedPath;
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+            {
+                Report("存档已不存在：" + node.Name);
+                Log.Warn("FileTreePane：删除存档失败（文件不存在）" + (path ?? string.Empty));
+                RebuildTempRoot();
+                return false;
+            }
+
+            if (!SuppressPrompts)
+            {
+                string message = "确定删除存档「" + node.Name + "」？\n\n删除后这份未保存内容无法恢复。";
+                var owner = Window.GetWindow(this);
+                var answer = owner == null
+                    ? MessageBox.Show(message, "QuickNote", MessageBoxButton.YesNo, MessageBoxImage.Warning)
+                    : MessageBox.Show(owner, message, "QuickNote", MessageBoxButton.YesNo, MessageBoxImage.Warning);
+                if (answer != MessageBoxResult.Yes) return false;
+            }
+
+            try
+            {
+                File.Delete(path);
+                Log.Info("FileTreePane：已删除存档 " + path);
+                Report("已删除存档：" + node.Name);
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("FileTreePane：删除存档失败 " + path + "：" + ex.Message);
+                Report("删除存档失败：" + ex.Message);
+                return false;
+            }
+
+            RebuildTempRoot();
+            return true;
+        }
+
         /// <summary>
         /// 卡L D6-14：临时条目「Everything 定位打开」。
         ///   唯一命中 → 用绝对路径打开（<see cref="TempEntryOpenRequested"/>，走 EditorWindow.OpenPath）；
@@ -705,16 +1357,8 @@ namespace QuickNote.Cs.Views
                 }
             }
 
-            var popup = TempEntrySearchPopupRequested;
-            if (popup != null)
-            {
-                try { popup(keyword); }
-                catch (Exception ex) { Log.Warn("FileTreePane：打开搜索弹窗失败：" + ex.Message); }
-            }
-            else
-            {
-                Report("找到 " + result.Hits.Count + " 个「" + keyword + "」，请用文件搜索");
-            }
+            // 卡VW：多命中不再开独立搜索窗（已退役）—— 把关键词写进树内过滤框，同一个入口给人挑。
+            FilterByKeyword(keyword);
 
             Log.Info("FileTreePane：临时条目「" + keyword + "」多命中 " + result.Hits.Count + " 条");
             return result.Hits.Count;
@@ -892,22 +1536,100 @@ namespace QuickNote.Cs.Views
             }
         }
 
-        private void RebuildTempRoot()
+        /// <summary>
+        /// 卡U §2.3：重建「临时」根（三类：活跃临时标签 → 未保存存档 → 缓存条目）。
+        /// 公开是因为宿主在标签增删 / 退出落盘后要让树跟上；三类都空时才显示占位文案。
+        /// </summary>
+        public void RebuildTempRoot()
         {
             var tempRoot = TempRoot;
             if (tempRoot == null || tempRoot.Item == null) return;
 
             tempRoot.Item.Items.Clear();
-            if (_tempEntries.Count == 0)
+
+            int scratch = AddScratchTabNodes(tempRoot.Item.Items);
+            int archives = AddUnsavedArchiveNodes(tempRoot.Item.Items);
+            int caches = AddCacheNodes(tempRoot.Item.Items);
+
+            if (scratch + archives + caches == 0)
             {
-                tempRoot.Item.Items.Add(new TreeViewItem { Header = "（暂无缓存）", IsEnabled = false });
-                return;
+                tempRoot.Item.Items.Add(new TreeViewItem { Header = "（暂无临时内容）", IsEnabled = false });
             }
 
+            Log.Info("FileTreePane：临时根重建（活跃标签=" + scratch + " 存档=" + archives + " 缓存=" + caches + "）");
+        }
+
+        /// <summary>① 活跃临时标签：来自 <see cref="ScratchTabsSource"/>，取不到就这一类为空（不影响另两类）。</summary>
+        private int AddScratchTabNodes(ItemCollection items)
+        {
+            var source = ScratchTabsSource;
+            if (source == null) return 0;
+
+            IEnumerable<ScratchTabItem> raw;
+            try { raw = source(); }
+            catch (Exception ex)
+            {
+                Log.Warn("FileTreePane：取活跃临时标签失败（这一类留空）：" + ex.Message);
+                return 0;
+            }
+            if (raw == null) return 0;
+
+            int n = 0;
+            try
+            {
+                foreach (ScratchTabItem scratch in raw)
+                {
+                    if (scratch == null || string.IsNullOrWhiteSpace(scratch.Name)) continue;
+                    items.Add(CreateScratchTabItem(scratch));
+                    n++;
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("FileTreePane：枚举活跃临时标签失败：" + ex.Message);
+            }
+            return n;
+        }
+
+        /// <summary>② 未保存存档：<c>&lt;UnsavedDir&gt;\__unsaved_&lt;ts&gt;_&lt;名&gt;.md</c>，按时间戳从旧到新。</summary>
+        private int AddUnsavedArchiveNodes(ItemCollection items)
+        {
+            string dir = UnsavedDir;
+            if (string.IsNullOrWhiteSpace(dir)) return 0;
+
+            string[] files;
+            try
+            {
+                if (!Directory.Exists(dir)) return 0;
+                files = Directory.GetFiles(dir, TabManager.UnsavedFilePrefix + "*.md");
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("FileTreePane：列 __unsaved_* 失败（这一类留空）：" + ex.Message);
+                return 0;
+            }
+
+            Array.Sort(files, StringComparer.Ordinal);
+            int n = 0;
+            foreach (string file in files)
+            {
+                Match m = UnsavedArchivePattern.Match(Path.GetFileName(file));
+                if (!m.Success) continue;    // 不合规的不展示，也不删（交给用户 / 恢复流程）
+                items.Add(CreateUnsavedArchiveItem(file, m.Groups[2].Value));
+                n++;
+            }
+            return n;
+        }
+
+        /// <summary>③ 缓存条目：配置里 temp_cache 的那几条。</summary>
+        private int AddCacheNodes(ItemCollection items)
+        {
             foreach (var entry in _tempEntries)
             {
-                tempRoot.Item.Items.Add(CreateTempEntryItem(entry));
+                if (entry == null || string.IsNullOrWhiteSpace(entry.Name)) continue;
+                items.Add(CreateTempEntryItem(entry));
             }
+            return _tempEntries.Count;
         }
 
         // ---------------------------------------------------------------- 小工具

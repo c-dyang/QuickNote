@@ -16,7 +16,7 @@ namespace CalDavService;
 /// Discovery, PROPFIND, REPORT, create and delete are done by CalDAVNet. Only the conditional
 /// update needs a bare <see cref="HttpClient"/> (see <see cref="ManualRequests"/>).
 /// </summary>
-internal sealed class CalDavCalendarService : ICalendarService
+internal sealed class CalDavCalendarService : ICalendarService, ICalendarCatalogRefresher
 {
     private readonly Uri baseUri;
     private readonly string userName;
@@ -26,6 +26,9 @@ internal sealed class CalDavCalendarService : ICalendarService
     /// <summary>Maps the public calendar id to the calendar the server named. Guarded by itself.</summary>
     private readonly Dictionary<string, CalDavCalendar> calendarsById = new Dictionary<string, CalDavCalendar>(StringComparer.Ordinal);
 
+    /// <summary>卡X：在途的目录发现任务（单飞）。Guarded by <see cref="calendarsById"/> 的锁。</summary>
+    private Task<IReadOnlyList<CalendarInfo>> inflightCatalog;
+
     public CalDavCalendarService(Uri baseUri, string userName, string password, HttpClient httpClient)
     {
         this.baseUri = baseUri ?? throw new ArgumentNullException(nameof(baseUri));
@@ -34,10 +37,94 @@ internal sealed class CalDavCalendarService : ICalendarService
         this.httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
     }
 
-    public async Task<IReadOnlyList<CalendarInfo>> ListCalendarsAsync(CancellationToken ct = default)
+    public Task<IReadOnlyList<CalendarInfo>> ListCalendarsAsync(CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
 
+        // 卡X（学 Thunderbird CalCachedCalendar.synchronize 的 mPendingSync）：
+        // 多个 GetEvents 并发冷启动时，共享同一个在途发现任务 —— 之前 4 个日历各跑一遍
+        // 完整发现（≈28 次 PROPFIND ⇒ 4.8 s），现在只跑一遍。
+        lock (this.calendarsById)
+        {
+            if (this.calendarsById.Count > 0)
+            {
+                var known = new List<CalendarInfo>(this.calendarsById.Count);
+                foreach (KeyValuePair<string, CalDavCalendar> pair in this.calendarsById)
+                {
+                    known.Add(new CalendarInfo(pair.Key, pair.Value == null ? string.Empty : pair.Value.Uri,
+                                               pair.Value == null ? string.Empty : (pair.Value.DisplayName ?? string.Empty)));
+                }
+
+                if (known.Count > 0) return Task.FromResult<IReadOnlyList<CalendarInfo>>(known);
+            }
+
+            if (this.inflightCatalog == null)
+            {
+                this.inflightCatalog = this.LoadOrDiscoverCatalogsAsync(ct);
+            }
+
+            return this.inflightCatalog;
+        }
+    }
+
+    /// <summary>
+    /// 卡X：界面「刷新日历」按钮的入口 —— 丢掉内存表、在途任务与磁盘缓存，重新发现一次。
+    /// </summary>
+    public Task<IReadOnlyList<CalendarInfo>> RefreshCalendarsAsync(CancellationToken ct = default)
+    {
+        lock (this.calendarsById)
+        {
+            this.calendarsById.Clear();
+            this.inflightCatalog = null;
+        }
+
+        CalendarCatalogCache.Clear();
+        CalDavDiagnostics.I("CalDAV：手动刷新日历目录（已清内存表与磁盘缓存）");
+        return this.ListCalendarsAsync(ct);
+    }
+
+    /// <summary>
+    /// 先看磁盘目录缓存（Thunderbird 的 offlineCachedProperties 思路），未命中才真的去发现，
+    /// 发现成功顺手落盘。失败不吞：依旧抛 <see cref="CalDavServiceException"/>。
+    /// </summary>
+    private async Task<IReadOnlyList<CalendarInfo>> LoadOrDiscoverCatalogsAsync(CancellationToken ct)
+    {
+        try
+        {
+            List<CalendarInfo> cached;
+            if (CalendarCatalogCache.TryLoad(this.baseUri, out cached))
+            {
+                lock (this.calendarsById)
+                {
+                    foreach (CalendarInfo info in cached)
+                    {
+                        this.calendarsById[info.Id] = new CalDavCalendar
+                        {
+                            Uri = info.Href,
+                            DisplayName = info.DisplayName,
+                        };
+                    }
+                }
+
+                CalDavDiagnostics.I("CalDAV：日历目录命中缓存（" + cached.Count + " 个，跳过发现）");
+                return cached;
+            }
+
+            var discovered = await this.DiscoverCalendarsAsync(ct).ConfigureAwait(false);
+            CalendarCatalogCache.Save(this.baseUri, discovered);
+            return discovered;
+        }
+        finally
+        {
+            lock (this.calendarsById)
+            {
+                this.inflightCatalog = null;
+            }
+        }
+    }
+
+    private async Task<IReadOnlyList<CalendarInfo>> DiscoverCalendarsAsync(CancellationToken ct)
+    {
         var client = CreateClient(this.baseUri);
         IEnumerable<CalDavCalendar> found;
         try

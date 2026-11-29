@@ -10,12 +10,23 @@ namespace QuickNote.Cs.Services
     ///   · <see cref="Missing"/>：日历有条目，但 md 文件不在（内容真源丢了，面板仍要显示这条）；
     ///   · <see cref="Orphan"/>：md 有锚/文件，但日历里没有对应条目（不丢内容，标 orphan 带出来）。
     /// 绑定只靠「路径 + uid」两样既有信息，**不新建任何索引文件**。
+    ///
+    /// 卡P-bindings：绑定语义改为**日期级**（一天可绑多个 md），新增三个值：
+    ///   · <see cref="HasDocs"/>     —— 该天至少一条 docs 且都存在；
+    ///   · <see cref="DocsMissing"/> —— 该天有 docs，但至少一条 path 不存在；
+    ///   · <see cref="NoDocs"/>      —— 该天 0 条 docs（只有事件）。
+    /// 上面三个旧值是条目级语义，保留为别名（既有 selftest 仍按 bound/missing/orphan 断言）。
     /// </summary>
     internal enum BindingState
     {
         Bound,
         Missing,
-        Orphan
+        Orphan,
+
+        // ---- 日期级（卡P-bindings）----
+        HasDocs,
+        DocsMissing,
+        NoDocs
     }
 
     /// <summary>
@@ -81,6 +92,54 @@ namespace QuickNote.Cs.Services
             return false;
         }
 
+        /// <summary>绝对链接（相对路径剥不掉时按 kind:"url" 处理，走系统浏览器）。</summary>
+        private static readonly Regex HttpUrlPattern = new Regex(
+            @"https?://[^\s""'<>()\[\]{}，。、；：！？]+",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+        /// <summary>
+        /// 卡Q：用 <c>calendar_link_base</c> 做前缀剥离，把事件 DESCRIPTION 里的**完整绝对 URL**
+        /// 还原成 journal 相对路径（走 WebDAV 打开）。
+        /// 剥不掉 ⇒ 返回 false —— 调用方按 <c>kind:"url"</c> 处理，**不许猜路径**。
+        /// </summary>
+        internal static bool TryStripLinkBase(string description, string linkBase, out string relativePath)
+        {
+            relativePath = null;
+            if (string.IsNullOrEmpty(description) || string.IsNullOrEmpty(linkBase)) return false;
+
+            string prefix = linkBase.Trim().TrimEnd('/') + "/";
+            if (prefix.Length <= 1) return false;
+
+            int at = description.IndexOf(prefix, StringComparison.OrdinalIgnoreCase);
+            if (at < 0) return false;
+
+            int start = at + prefix.Length;
+            int end = description.IndexOfAny(
+                new[] { ' ', '\r', '\n', '\t', '"', '\'', '<', '>', '(', ')', '，', '。', '；' }, start);
+            string tail = end < 0 ? description.Substring(start) : description.Substring(start, end - start);
+            tail = (tail ?? string.Empty).Trim().TrimEnd('.', ',', ';', '、');
+
+            if (!tail.EndsWith(".md", StringComparison.OrdinalIgnoreCase)) return false;
+            tail = tail.TrimStart('/');
+            if (tail.Length == 0) return false;
+
+            relativePath = tail;
+            return true;
+        }
+
+        /// <summary>卡Q：DESCRIPTION 里第一条 http(s) 绝对链接（没有 ⇒ false）。</summary>
+        internal static bool TryGetHttpUrl(string description, out string url)
+        {
+            url = null;
+            if (string.IsNullOrEmpty(description)) return false;
+
+            Match match = HttpUrlPattern.Match(description);
+            if (!match.Success) return false;
+
+            url = match.Value.Trim().TrimEnd('.', ',', ';', '、');
+            return url.Length > 0;
+        }
+
         /// <summary>绑定状态：md 在不在 × 日历有没有条目。</summary>
         internal static BindingState Classify(bool mdExists, bool calHasEntry)
         {
@@ -88,7 +147,18 @@ namespace QuickNote.Cs.Services
             return mdExists ? BindingState.Bound : BindingState.Missing;
         }
 
-        /// <summary>绑定状态的对外文本（bound / missing / orphan），写进 <see cref="PanelEventItem.Binding"/>。</summary>
+        /// <summary>
+        /// 日期级状态（卡P-bindings）：一天可以绑多个 md，所以状态按「这一天的 docs」算，
+        /// 不再按单条目算。<paramref name="existingCount"/> = 这些 docs 里 path 真存在的条数。
+        /// </summary>
+        internal static BindingState ClassifyDay(int docCount, int existingCount)
+        {
+            if (docCount <= 0) return BindingState.NoDocs;
+            if (existingCount >= docCount) return BindingState.HasDocs;
+            return BindingState.DocsMissing;
+        }
+
+        /// <summary>绑定状态的对外文本（bound / missing / orphan / has-docs / docs-missing / no-docs），写进 <see cref="PanelEventItem.Binding"/>。</summary>
         internal static string TextOf(BindingState state)
         {
             switch (state)
@@ -96,6 +166,9 @@ namespace QuickNote.Cs.Services
                 case BindingState.Bound: return "bound";
                 case BindingState.Missing: return "missing";
                 case BindingState.Orphan: return "orphan";
+                case BindingState.HasDocs: return "has-docs";
+                case BindingState.DocsMissing: return "docs-missing";
+                case BindingState.NoDocs: return "no-docs";
                 default: return "missing";
             }
         }

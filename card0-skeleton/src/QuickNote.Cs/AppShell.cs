@@ -47,13 +47,6 @@ namespace QuickNote.Cs
         internal const string PreviewHotkey = "ctrl+p";
         internal const string FloatHotkey = "ctrl+shift+t";
 
-        /// <summary>
-        /// 卡K1 §1：文件搜索（Everything 弹窗）热键。此前只在 EditorWindow 的 InputBindings 里
-        /// 挂了 Ctrl+Shift+F，会被 AvalonEdit 吞掉（用户实测按不了），也没有进配置/设置页。
-        /// 现在与其余五个同族：可配置、可重注册、缺键回落此默认。
-        /// </summary>
-        internal const string SearchHotkey = "ctrl+shift+f";
-
         private Mutex _mutex;
         private bool _ownsMutex;
         private TrayService _tray;
@@ -135,6 +128,10 @@ namespace QuickNote.Cs
                 // 追加摘录（域 15）：壳自己读一份配置，摘录热键不依赖 EditorWindow 是否已建。
                 _config = QuickNoteConfig.Load();
                 _append = new AppendService(_config.LocalStore, _config.RemoteStore, _config.Template);
+
+            // 卡X（2026-11-29）：日历目录缓存落到 data 目录 —— 学 Thunderbird 把 principal/home/日历清单
+            // 持久化，下次启动直接读回，不用每次开面板重跑整套发现（实测 4 个日历并发发现 = 28 次 PROPFIND）。
+            CalDavService.CalendarCatalogCache.Directory = OpenChannel.DefaultDataDir();
                 // 卡P：日历面板后端（journal_dir 空 ⇒ 面板行为与改造前完全一致）
                 // 卡N：接上本机日历库（calendar_backend=local 时 ICS 落 local_root/calendar_dir 或 WebDAV）
                 PanelApiBridge.InstallLocalCalendarFactory();
@@ -181,7 +178,7 @@ namespace QuickNote.Cs
                 }
 
                 _tray.ShowInfo("QuickNote 已启动",
-                    "点 × 只隐藏到托盘；Ctrl+P 预览；Ctrl+Shift+F 搜索文件；Ctrl+Alt+Q 摘录；Ctrl+Alt+C 日历面板；Ctrl+Alt+F1 唤醒；Ctrl+Shift+T 悬浮速记。");
+                    "点 × 只隐藏到托盘；Ctrl+P 预览；Ctrl+Alt+Q 摘录；Ctrl+Alt+C 日历面板；Ctrl+Alt+F1 唤醒；Ctrl+Shift+T 悬浮速记。找文件用文件树顶部的过滤框。");
             }
             catch (Exception ex)
             {
@@ -581,49 +578,8 @@ namespace QuickNote.Cs
             // 2026-11-28：float 改为**窗口级**（只在主窗内生效），不再占全局热键
             // _hotkeys.Register(\"float\", floatKey, OpenFloatNote);   // 窗口级：见 EditorWindow.InputBindings
 
-            // 文件搜索（卡K1 §1）：默认 ctrl+shift+f；配置非法时 ResolveSearchSpec 回落默认并 Warn。
-            string search = ResolveSearchSpec(_config == null ? null : _config.SearchHotkey);
-            // 2026-11-28：search 改为**窗口级**（只在主窗内生效），不再占全局热键
-            // _hotkeys.Register(\"search\", search, OpenFileSearchHotkey);   // 窗口级：见 EditorWindow.InputBindings
-        }
-
-        /// <summary>
-        /// 卡K1 §1：文件搜索热键 —— 缺键 / 空串回落默认；格式非法也回落默认并 Log.Warn
-        /// （与 panel_hotkey 的「空串=禁用」语义不同：搜索框必须有入口，不能留空成哑键）。
-        /// </summary>
-        internal static string ResolveSearchSpec(string configured)
-        {
-            if (string.IsNullOrWhiteSpace(configured)) return SearchHotkey;
-
-            Native.HotkeySpec parsed;
-            string error;
-            if (!Native.HotkeySpec.TryParse(configured, out parsed, out error))
-            {
-                Log.Warn("热键：search_hotkey 配置非法（" + configured + "，原因：" + error
-                         + "），回落默认 " + SearchHotkey);
-                return SearchHotkey;
-            }
-            return configured.Trim();
-        }
-
-        /// <summary>
-        /// 卡K1 §1：搜索热键的动作 = 唤醒主窗 + 打开「搜索文件（Everything）」弹窗。
-        /// 主窗还没建时先 EnsureEditor（与托盘/唤醒同一条懒建路径）。
-        /// </summary>
-        private void OpenFileSearchHotkey()
-        {
-            EditorWindow editor = EnsureEditor();
-            if (editor == null) return;
-
-            try
-            {
-                editor.BringToFront();
-                editor.OpenFileSearch();
-            }
-            catch (Exception ex)
-            {
-                Log.Error("壳：打开文件搜索失败: " + ex);
-            }
+            // 卡VW：文件搜索热键已退役（入口 = 文件树顶部过滤框），这里不再注册任何 search 热键。
+            // 旧配置里的 search_hotkey 由 QuickNoteConfig.LoadFrom 读入并 Log.Warn，不参与注册。
         }
 
         /// <summary>摘录热键：配置给了就用配置，否则用契约默认 ctrl+alt+q。</summary>
@@ -643,12 +599,11 @@ namespace QuickNote.Cs
 
         /// <summary>
         /// 热键映射的「可断言视图」：name=spec 逐条列出，selftest 用它一次验完
-        /// 「摘录 / 面板 / 唤醒 / 预览 / 速记 / 文件搜索」六条归属；注册用的也是同一份常量。
+        /// 「摘录 / 面板 / 唤醒 / 预览 / 速记」五条归属；注册用的也是同一份常量。
         /// configuredPanel 省略（null）= 面板走契约默认；给了空串则如实列出 panel=（表示禁用不注册）。
-        /// configuredSearch 省略（null）= 搜索走默认 ctrl+shift+f。
+        /// 卡VW：search 那条已随文件搜索弹窗退役，条目数从 6 降到 5（selftest 断言「启动后热键 = 5」）。
         /// </summary>
-        internal static string[] DescribeHotkeyMap(string configuredExtract, string configuredPanel = null,
-                                                   string configuredSearch = null)
+        internal static string[] DescribeHotkeyMap(string configuredExtract, string configuredPanel = null)
         {
             return new[]
             {
@@ -656,8 +611,7 @@ namespace QuickNote.Cs
                 "panel=" + ResolvePanelSpec(configuredPanel),
                 "wake=" + WakeHotkey,
                 "preview=" + PreviewHotkey,
-                "float=" + FloatHotkey,
-                "search=" + ResolveSearchSpec(configuredSearch)
+                "float=" + FloatHotkey
             };
         }
 
@@ -779,11 +733,34 @@ namespace QuickNote.Cs
             return _editor;
         }
 
-        /// <summary>日历面板（Ctrl+Alt+C）：块0 起的 WebView2 面板弹窗，形态不变。</summary>
+        /// <summary>
+        /// 日历面板热键（Ctrl+Alt+C）。
+        ///
+        /// 卡Y（2026-11-29）：回调里**不 await 任何数据操作**，只往 UI 队列排一次 ——
+        /// WM_HOTKEY 是投递到注册线程（= WPF UI 线程）的消息队列里的，以前这条链一扣住 UI，
+        /// 按键就全在队列里堆着、松手后一次性涌出，每次又各拉一遍 4.8 s 的日历（实测 16 s 内 7 次）。
+        /// 去抖与重入合并在 <see cref="WebHostService.ShowPanelCoalesced"/> 里做（窗口已可见 / 正在加载
+        /// ⇒ 只置前、恢复上次内容，不再触发新加载）。
+        /// </summary>
         private void ShowPanel()
         {
+            Log.Info("面板热键：进入 ShowPanel（只排队）");
+            System.Windows.Threading.Dispatcher dispatcher =
+                System.Windows.Application.Current == null ? null : System.Windows.Application.Current.Dispatcher;
+            if (dispatcher == null)
+            {
+                ShowPanelCore();
+                return;
+            }
+            dispatcher.BeginInvoke(new Action(ShowPanelCore),
+                                   System.Windows.Threading.DispatcherPriority.Input);
+        }
+
+        /// <summary>卡Y：真正展开面板的那一段（在 UI 线程上跑，本身也不阻塞）。</summary>
+        private void ShowPanelCore()
+        {
             // 2026-11-28：面板打不开时先看这行 —— 能区分「热键没触发」与「进了但中途失败」
-            Log.Info("面板热键：进入 ShowPanel");
+            Log.Info("面板热键：进入 ShowPanelCore");
             if (_web == null) return;
 
             string html = PlaceholderHtml;
@@ -800,7 +777,17 @@ namespace QuickNote.Cs
                     Log.Error("读取 panel.html 失败，改用占位页: " + ex.Message);
                 }
             }
-            // 2026-11-28：面板改 WPF 原生绘制 —— 先把当前事件源装配进去（配置可能已变），再显示窗口。
+
+            // 卡Y：装配 + 首屏加载只在这里发生一次；被合并的触发连装配都不走。
+            _web.ShowPanelCoalesced(AssemblePanelSource, html);
+        }
+
+        /// <summary>
+        /// 2026-11-28：面板改 WPF 原生绘制 —— 把当前事件源装配进去（配置可能已变）。
+        /// 卡Y：拆成独立方法，作为 <see cref="WebHostService.ShowPanelCoalesced"/> 的装配回调。
+        /// </summary>
+        private void AssemblePanelSource()
+        {
             try
             {
                 IPanelEventSource panelSource = null;
@@ -832,7 +819,8 @@ namespace QuickNote.Cs
                         {
                             if (_editor == null) { Log.Warn("日历面板：主窗未建，忽略按名打开 " + fileName); return; }
                             _editor.OpenByFileNameAsync(fileName);
-                        });
+                        },
+                        _config == null ? null : _config.CalendarId);
                 }
                 else
                 {
@@ -841,8 +829,6 @@ namespace QuickNote.Cs
                 }
             }
             catch (Exception ex) { Log.Error("日历面板：装配失败 " + ex); }
-
-            _web.ShowPanel(html);
         }
 
         private const string PlaceholderHtml =

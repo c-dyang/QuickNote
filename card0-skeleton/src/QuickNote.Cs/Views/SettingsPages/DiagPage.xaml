@@ -2,121 +2,125 @@
       xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
       xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
       xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
-      Title="缓存与诊断"
+      xmlns:c="clr-namespace:QuickNote.Cs.Views.Controls"
+      Title="诊断"
       Background="Transparent"
       FontFamily="Microsoft YaHei UI, Segoe UI"
       UseLayoutRounding="True">
     <Page.Resources>
-        <!-- 2026-11-28：页面内所有 TextBlock 默认用主题前景色（否则深色下标签是黑字，看不见） -->
         <Style TargetType="TextBlock">
             <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
         </Style>
     </Page.Resources>
     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-        <Grid Margin="24,20,24,20" IsSharedSizeScope="True">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto" MinWidth="120" SharedSizeGroup="SettingsLabel" />
-                <ColumnDefinition Width="*" />
-            </Grid.ColumnDefinitions>
-            <Grid.RowDefinitions>
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="*" />
-            </Grid.RowDefinitions>
+        <StackPanel Margin="24,20,24,28">
 
-            <TextBlock Grid.Row="0" Grid.ColumnSpan="2" Text="缓存与诊断"
-                       FontSize="18" FontWeight="SemiBold" Margin="0,0,0,16" />
-
-            <!-- 卡R0：版本号与更新检查放在最上面 —— 诊断页第一眼要能看到自己是什么版本。
-                 版本文本由后台代码从程序集读出来填（不许写死字符串）；「检查更新」只发事件，
-                 网络与弹窗都归 SettingsWindow，页面不自己起窗口。 -->
-            <TextBlock x:Name="VersionText" Grid.Row="1" Grid.ColumnSpan="2"
-                       VerticalAlignment="Center" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,0,10" />
-
-            <TextBlock Grid.Row="2" Grid.Column="0" Text="更新:"
-                       VerticalAlignment="Center" Margin="0,0,8,14" />
-            <StackPanel Grid.Row="2" Grid.Column="1" Orientation="Horizontal" Margin="0,0,0,14">
-                <ui:Button x:Name="CheckUpdateButton" Content="检查更新" Height="30"
-                           Click="OnCheckUpdateClick" />
-                <TextBlock x:Name="CheckUpdateHint" VerticalAlignment="Center" Margin="10,0,0,0"
-                           FontSize="11" Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
-            </StackPanel>
-
-            <TextBlock Grid.Row="3" Grid.Column="0" Text="缓存保留天数:"
-                       VerticalAlignment="Center" Margin="0,0,8,10" />
-            <StackPanel Grid.Row="3" Grid.Column="1" Orientation="Horizontal" Margin="0,0,0,10">
-                <TextBox x:Name="TempTtlBox" Width="68" VerticalContentAlignment="Center" />
-                <TextBlock Text="天（1 ~ 30）" VerticalAlignment="Center" Margin="8,0,0,0" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-            </StackPanel>
-
-            <TextBlock Grid.Row="4" Grid.Column="0" Text="预览窗口尺寸:"
-                       VerticalAlignment="Center" Margin="0,0,8,10" />
-            <StackPanel Grid.Row="4" Grid.Column="1" Orientation="Horizontal" Margin="0,0,0,10">
-                <TextBox x:Name="PreviewWidthBox" Width="68" VerticalContentAlignment="Center" />
-                <TextBlock Text=" × " VerticalAlignment="Center" />
-                <TextBox x:Name="PreviewHeightBox" Width="68" VerticalContentAlignment="Center" />
-                <TextBlock Text=" px" VerticalAlignment="Center" />
-            </StackPanel>
-
-            <TextBlock Grid.Row="5" Grid.Column="0" Text="文件树位置:"
-                       VerticalAlignment="Center" Margin="0,0,8,10" />
-            <StackPanel Grid.Row="5" Grid.Column="1" Orientation="Horizontal" Margin="0,0,0,10">
-                <RadioButton x:Name="TreeLeftRadio" Content="左侧" GroupName="TreePosition"
-                             VerticalAlignment="Center" />
-                <RadioButton x:Name="TreeRightRadio" Content="右侧" GroupName="TreePosition"
-                             VerticalAlignment="Center" Margin="20,0,0,0" />
-            </StackPanel>
-
-            <TextBlock Grid.Row="6" Grid.Column="0" Text="悬浮透明度:"
-                       VerticalAlignment="Center" Margin="0,0,8,10" />
-            <StackPanel Grid.Row="6" Grid.Column="1" Margin="0,0,0,10">
-                <StackPanel Orientation="Horizontal">
-                    <Slider x:Name="FloatAlphaSlider" Width="220" Minimum="0.1" Maximum="1.0"
-                            TickFrequency="0.01" IsSnapToTickEnabled="True"
-                            VerticalAlignment="Center" ValueChanged="OnFloatAlphaChanged" />
-                    <TextBlock x:Name="FloatAlphaText" Width="52" VerticalAlignment="Center"
-                               Margin="8,0,0,0" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+            <!-- ==================== 版本 ==================== -->
+            <Border Background="{DynamicResource ControlFillColorDefaultBrush}"
+                    BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
+                    BorderThickness="1" CornerRadius="6" Padding="16,2,16,2" Margin="0,0,0,14">
+                <StackPanel>
+                    <TextBlock Text="版本" FontSize="14" FontWeight="SemiBold" Margin="0,12,0,4" />
+                    <c:SettingRow Title="当前版本" Description="来自程序集，不写死">
+                        <TextBlock x:Name="VersionText" VerticalAlignment="Center"
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                    </c:SettingRow>
+                    <c:SettingRow Title="更新" IsLast="True">
+                        <StackPanel Orientation="Horizontal">
+                            <ui:Button x:Name="CheckUpdateButton" Content="检查更新" Height="30"
+                                       Click="OnCheckUpdateClick" />
+                            <TextBlock x:Name="CheckUpdateHint" VerticalAlignment="Center" Margin="10,0,0,0"
+                                       FontSize="11" TextTrimming="CharacterEllipsis"
+                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                        </StackPanel>
+                    </c:SettingRow>
                 </StackPanel>
-                <TextBlock Foreground="{DynamicResource TextFillColorSecondaryBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,4,0,0"
-                           Text="只调背景透明度（亚克力 + 底色），文字和标题栏保持清晰；仅悬浮/置顶时生效。" />
-            </StackPanel>
+            </Border>
 
-            <CheckBox x:Name="ToastBox" Grid.Row="7" Grid.Column="1"
-                      Content="快捷追加后显示右下角提示" Margin="0,0,0,10" />
+            <!-- ==================== 缓存 ==================== -->
+            <Border Background="{DynamicResource ControlFillColorDefaultBrush}"
+                    BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
+                    BorderThickness="1" CornerRadius="6" Padding="16,2,16,2" Margin="0,0,0,14">
+                <StackPanel>
+                    <TextBlock Text="缓存" FontSize="14" FontWeight="SemiBold" Margin="0,12,0,4" />
+                    <c:SettingRow Title="保留天数" IsLast="True" Description="1 ~ 30 天">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBox x:Name="TempTtlBox" Width="68" VerticalContentAlignment="Center" />
+                            <TextBlock Text="天" VerticalAlignment="Center" Margin="8,0,0,0"
+                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                        </StackPanel>
+                    </c:SettingRow>
+                    <TextBlock x:Name="TempCacheInfo" FontSize="12" TextWrapping="Wrap" Margin="0,10,0,12"
+                               Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                </StackPanel>
+            </Border>
 
-            <CheckBox x:Name="AutostartBox" Grid.Row="8" Grid.Column="1"
-                      Content="开机启动（启动文件夹快捷方式，启动后只显示托盘图标）" Margin="0,0,0,10" />
+            <!-- ==================== 布局 ==================== -->
+            <Border Background="{DynamicResource ControlFillColorDefaultBrush}"
+                    BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
+                    BorderThickness="1" CornerRadius="6" Padding="16,2,16,2" Margin="0,0,0,14">
+                <StackPanel>
+                    <TextBlock Text="布局" FontSize="14" FontWeight="SemiBold" Margin="0,12,0,4" />
+                    <c:SettingRow Title="预览窗口尺寸" Description="宽 × 高（像素）">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBox x:Name="PreviewWidthBox" Width="68" VerticalContentAlignment="Center" />
+                            <TextBlock Text=" × " VerticalAlignment="Center" />
+                            <TextBox x:Name="PreviewHeightBox" Width="68" VerticalContentAlignment="Center" />
+                            <TextBlock Text=" px" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </c:SettingRow>
+                    <c:SettingRow Title="文件树位置" IsLast="True">
+                        <StackPanel Orientation="Horizontal">
+                            <RadioButton x:Name="TreeLeftRadio" Content="左侧" GroupName="TreePosition" VerticalAlignment="Center" />
+                            <RadioButton x:Name="TreeRightRadio" Content="右侧" GroupName="TreePosition"
+                                         VerticalAlignment="Center" Margin="20,0,0,0" />
+                        </StackPanel>
+                    </c:SettingRow>
+                </StackPanel>
+            </Border>
 
-            <CheckBox x:Name="RegisterMdBox" Grid.Row="9" Grid.Column="1"
-                      Content="注册 .md 文件默认打开程序（下次启动生效）" Margin="0,0,0,10" />
+            <!-- ==================== 悬浮窗 ==================== -->
+            <Border Background="{DynamicResource ControlFillColorDefaultBrush}"
+                    BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
+                    BorderThickness="1" CornerRadius="6" Padding="16,2,16,2" Margin="0,0,0,14">
+                <StackPanel>
+                    <TextBlock Text="悬浮窗" FontSize="14" FontWeight="SemiBold" Margin="0,12,0,4" />
+                    <c:SettingRow Title="背景透明度" IsLast="True" Description="仅悬浮/置顶时生效">
+                        <StackPanel Orientation="Horizontal">
+                            <Slider x:Name="FloatAlphaSlider" Width="220" Minimum="0.1" Maximum="1.0"
+                                    TickFrequency="0.01" IsSnapToTickEnabled="True"
+                                    VerticalAlignment="Center" ValueChanged="OnFloatAlphaChanged" />
+                            <TextBlock x:Name="FloatAlphaText" Width="52" VerticalAlignment="Center" Margin="8,0,0,0"
+                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                        </StackPanel>
+                    </c:SettingRow>
+                </StackPanel>
+            </Border>
 
-            <TextBlock x:Name="TempCacheInfo" Grid.Row="10" Grid.ColumnSpan="2"
-                       Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" Margin="0,6,0,0" />
+            <!-- ==================== 开关 ==================== -->
+            <Border Background="{DynamicResource ControlFillColorDefaultBrush}"
+                    BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
+                    BorderThickness="1" CornerRadius="6" Padding="16,2,16,2" Margin="0,0,0,14">
+                <StackPanel>
+                    <TextBlock Text="开关" FontSize="14" FontWeight="SemiBold" Margin="0,12,0,4" />
+                    <c:SettingRow Title="追加提示">
+                        <CheckBox x:Name="ToastBox" Content="快捷追加后显示右下角提示" />
+                    </c:SettingRow>
+                    <c:SettingRow Title="开机启动" Description="只放托盘图标">
+                        <CheckBox x:Name="AutostartBox" Content="启动文件夹快捷方式（不碰注册表）" />
+                    </c:SettingRow>
+                    <c:SettingRow Title=".md 关联" Description="下次启动生效">
+                        <CheckBox x:Name="RegisterMdBox" Content="注册为 .md 默认打开程序" />
+                    </c:SettingRow>
+                    <c:SettingRow Title="呈现模式" IsLast="True" Description="客户区空白时勾选">
+                        <CheckBox x:Name="SoftwareRenderBox" Content="禁用硬件加速（软件呈现）" />
+                    </c:SettingRow>
+                    <TextBlock FontSize="12" TextWrapping="Wrap" Margin="0,10,0,12"
+                               Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                               Text="除「追加提示」外，其余开关下次启动生效。" />
+                </StackPanel>
+            </Border>
 
-            <!-- HANDOFF C §2A：配置键 software_render（第三条触发源；前两条是命令行开关与环境变量） -->
-            <TextBlock Grid.Row="11" Grid.Column="0" Text="呈现模式:"
-                       VerticalAlignment="Top" Margin="0,2,8,10" />
-            <StackPanel Grid.Row="11" Grid.Column="1" Margin="0,0,0,10">
-                <CheckBox x:Name="SoftwareRenderBox" Content="禁用硬件加速（软件呈现）"
-                          VerticalAlignment="Center" />
-                <TextBlock Foreground="{DynamicResource TextFillColorSecondaryBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,4,0,0"
-                           Text="本机 WPF 硬件呈现异常（窗口框架正常但客户区空白）时勾选；修改后需重启程序生效" />
-            </StackPanel>
-
-            <TextBlock Grid.Row="12" Grid.ColumnSpan="2" Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextWrapping="Wrap"
-                       Margin="0,6,0,0"
-                       Text="其余项下次启动生效。" />
-        </Grid>
+        </StackPanel>
     </ScrollViewer>
 </Page>

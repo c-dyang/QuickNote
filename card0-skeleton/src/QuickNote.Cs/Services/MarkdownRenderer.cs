@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.IO;
 using System.Net;
 using Markdig;
 
@@ -12,6 +14,9 @@ namespace QuickNote.Cs.Services
     ///
     /// 输出必须是**完整文档**（含 &lt;meta charset="utf-8"&gt;）：
     /// WebView2 的 NavigateToString 在缺少 charset 声明时按系统 ANSI 解码，中文直接乱码。
+    ///
+    /// 卡R：新增 <see cref="Shell"/>（CSS 可编辑的壳 HTML）与三个主题目录工具方法。
+    /// 主题只暴露六个变量：--qn-fg / --qn-bg / --qn-font / --qn-code-bg / --qn-accent / --qn-maxw。
     /// </summary>
     public static class MarkdownRenderer
     {
@@ -22,6 +27,15 @@ namespace QuickNote.Cs.Services
                 .UseAdvancedExtensions()
                 .UseYamlFrontMatter()
                 .Build();
+
+        /// <summary>随包发布的主题目录名（升级覆盖）。</summary>
+        public const string ThemeDirName = "preview-themes";
+
+        /// <summary>用户自己的主题目录名（升级不覆盖）。</summary>
+        public const string CustomDirName = "preview-custom";
+
+        /// <summary>默认主题（两个目录都找不到时的兜底文件）。</summary>
+        public const string DefaultTheme = "github";
 
         /// <summary>Markdown → 正文 HTML 片段（不带 html/head/body 外壳）。</summary>
         public static string RenderBody(string markdown)
@@ -40,7 +54,7 @@ namespace QuickNote.Cs.Services
             }
         }
 
-        /// <summary>正文 HTML 套上最小样式外壳，供 WebView2 直接 NavigateToString。</summary>
+        /// <summary>正文 HTML 套上最小样式外壳（native / 一次性渲染用）。</summary>
         public static string Wrap(string bodyHtml, string title)
         {
             return "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
@@ -86,6 +100,143 @@ namespace QuickNote.Cs.Services
         public static string Render(string markdown, string title = null)
         {
             return Wrap(RenderBody(markdown), title);
+        }
+
+        // ------------------------------------------------------------------ 卡R：主题
+
+        /// <summary>
+        /// 壳 HTML（卡R §2.2）：只 <c>@import</c> 选中的那一个 CSS，正文进 &lt;div id="qn-content"&gt;。
+        ///
+        /// 页面里只留三个函数，刷新/切主题都不重载文档（重载会丢滚动位置）：
+        ///   · <c>qnRender(html, baseHref)</c>：换正文，**先记 scrollTop 再回填**；
+        ///   · <c>qnSetTheme(url)</c>：只换 @import，同样保住 scrollTop；
+        ///   · <c>qnScrollTop()</c>：读当前位置（宿主切主题前先记一遍）。
+        /// </summary>
+        public static string Shell(string themeUrl)
+        {
+            string url = themeUrl ?? string.Empty;
+            return "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
+                 + "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+                 + "<style id=\"qn-theme\">@import url(\"" + url + "\");</style>"
+                 + "<style>"
+                 // overflow-anchor:none —— 切主题会改变排版（maxw / 字号），Chrome 的滚动锚定
+                 // 会偷偷把 scrollTop 挪几个像素；关掉它，qnRender/qnSetTheme 的 scrollTo 才是准的。
+                 + "html{overflow-anchor:none}"
+                 + "html,body{margin:0;padding:0;background:var(--qn-bg,#fff);color:var(--qn-fg,#222)}"
+                 + "body{font-family:var(--qn-font,'Microsoft YaHei UI','Segoe UI',sans-serif);font-size:15px;line-height:1.75}"
+                 + "#qn-content{max-width:var(--qn-maxw,860px);margin:0 auto;box-sizing:border-box;"
+                 + "padding:20px 20px 64px;overflow-wrap:anywhere;word-break:break-word}"
+                 + "h1{font-size:24px;border-bottom:2px solid var(--qn-accent,#4F6DF5);padding-bottom:6px}"
+                 + "h2{font-size:19px;margin-top:28px}h3{font-size:16px}"
+                 + "code{background:var(--qn-code-bg,#f4f4f6);padding:1px 5px;border-radius:3px;"
+                 + "font-family:Consolas,monospace;font-size:0.9em}"
+                 + "pre{background:var(--qn-code-bg,#f4f4f6);padding:12px 14px;border-radius:6px;"
+                 + "overflow-x:auto;font-size:13px;line-height:1.5;white-space:pre-wrap;word-break:break-word}"
+                 + "pre code{background:none;padding:0}"
+                 + "table{border-collapse:collapse;margin:14px 0;width:100%}"
+                 + "th,td{border:1px solid var(--qn-border,#ddd);padding:6px 10px;text-align:left;overflow-wrap:anywhere}"
+                 + "blockquote{border-left:3px solid var(--qn-accent,#4F6DF5);margin:12px 0;padding:4px 16px}"
+                 + "img{max-width:100%;height:auto}"
+                 + "a{color:var(--qn-accent,#4F6DF5)}"
+                 + "</style></head><body>"
+                 + "<div id=\"qn-content\"></div>"
+                 + "<script>"
+                 + "window.qnScrollTop=function(){return window.scrollY||document.documentElement.scrollTop||0;};"
+                 + "window.qnRender=function(h,b){var y=window.qnScrollTop();"
+                 + "document.getElementById('qn-content').innerHTML=h||'';"
+                 + "if(b){var e=document.querySelector('base');"
+                 + "if(!e){e=document.createElement('base');document.head.appendChild(e);}e.href=b;}"
+                 + "window.scrollTo(0,y);};"
+                 + "window.qnSetTheme=function(u){var y=window.qnScrollTop();"
+                 + "document.getElementById('qn-theme').textContent='@import url(\"'+u+'\");';"
+                 + "window.scrollTo(0,y);};"
+                 + "</script></body></html>";
+        }
+
+        /// <summary>
+        /// 列出两个主题目录里的 .css（名字不带扩展名），按文件名排序稳定。
+        /// 包内目录在前、用户目录在后，同名时以包内为准（升级覆盖的是包内那份）。
+        /// </summary>
+        public static List<string> ListThemes(string dataDir)
+        {
+            var names = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            string root = string.IsNullOrWhiteSpace(dataDir)
+                ? Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "data")
+                : dataDir;
+
+            string[] dirs = { Path.Combine(root, ThemeDirName), Path.Combine(root, CustomDirName) };
+            for (int i = 0; i < dirs.Length; i++)
+            {
+                string[] files;
+                try
+                {
+                    if (!Directory.Exists(dirs[i])) continue;
+                    files = Directory.GetFiles(dirs[i], "*.css");
+                }
+                catch { continue; }
+
+                Array.Sort(files, StringComparer.OrdinalIgnoreCase);
+                for (int j = 0; j < files.Length; j++)
+                {
+                    string name = Path.GetFileNameWithoutExtension(files[j]);
+                    if (string.IsNullOrWhiteSpace(name)) continue;
+                    if (seen.Add(name)) names.Add(name);
+                }
+            }
+
+            names.Sort(StringComparer.OrdinalIgnoreCase);
+            return names;
+        }
+
+        /// <summary>主题名 → 相对 data 目录的路径（preview-themes/x.css 或 preview-custom/x.css）。</summary>
+        public static string ThemeRelativePath(string dataDir, string name)
+        {
+            // 注意：ThemeFileName 只返回主干（不含 .css），拼路径时必须自己补扩展名
+            string file = ThemeFileName(name) + ".css";
+            string root = string.IsNullOrWhiteSpace(dataDir)
+                ? Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "data")
+                : dataDir;
+
+            string shipped = Path.Combine(root, ThemeDirName, file);
+            if (File.Exists(shipped)) return ThemeDirName + "/" + file;
+
+            string custom = Path.Combine(root, CustomDirName, file);
+            if (File.Exists(custom)) return CustomDirName + "/" + file;
+
+            // 两个目录都没有：仍指向包内默认 —— 主题文件缺失时页面只是没样式，不会白屏报错
+            return ThemeDirName + "/" + ThemeFileName(DefaultTheme) + ".css";
+        }
+
+        /// <summary>主题名 → 绝对路径（「在编辑器打开当前 CSS」「导入主题」用）。</summary>
+        public static string ThemeFullPath(string dataDir, string name)
+        {
+            string root = string.IsNullOrWhiteSpace(dataDir)
+                ? Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "data")
+                : dataDir;
+            string rel = ThemeRelativePath(root, name);
+            return Path.Combine(root, rel.Replace('/', Path.DirectorySeparatorChar));
+        }
+
+        /// <summary>主题名规范化成文件名：去掉扩展名、只留 [A-Za-z0-9-_]，空则回落默认。</summary>
+        public static string ThemeFileName(string name)
+        {
+            string n = (name ?? string.Empty).Trim();
+            if (n.EndsWith(".css", StringComparison.OrdinalIgnoreCase)) n = n.Substring(0, n.Length - 4);
+
+            var sb = new System.Text.StringBuilder(n.Length);
+            for (int i = 0; i < n.Length; i++)
+            {
+                char c = n[i];
+                if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_')
+                {
+                    sb.Append(c);
+                }
+            }
+
+            string safe = sb.ToString();
+            return safe.Length == 0 ? DefaultTheme : safe;
         }
     }
 }

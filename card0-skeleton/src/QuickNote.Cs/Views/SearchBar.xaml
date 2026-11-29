@@ -1,4 +1,4 @@
-<UserControl x:Class="QuickNote.Cs.Views.SearchBar"
+﻿<UserControl x:Class="QuickNote.Cs.Views.SearchBar"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
@@ -20,7 +20,7 @@
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
 
-            <!-- 卡K1 §5：与 FileSearchPopup 同一条纪律 —— 不再用 Height 钉死行高 -->
+            <!-- 卡K1 §5：与其它输入框同一条纪律 —— 不再用 Height 钉死行高（缩放时中文字会被截） -->
             <ui:TextBox x:Name="Query" Grid.Column="0"
                         MinHeight="28" Margin="0,0,6,0"
                         Padding="6,4"

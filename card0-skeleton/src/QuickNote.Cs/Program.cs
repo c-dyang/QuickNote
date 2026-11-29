@@ -180,7 +180,20 @@ namespace QuickNote.Cs
             app.DispatcherUnhandledException += delegate (object s, System.Windows.Threading.DispatcherUnhandledExceptionEventArgs e)
             {
                 Log.Error("未处理异常: " + e.Exception);
-                e.Handled = false;   // 照常崩溃，但日志里要留证据
+
+                // 卡Z（2026-11-29）：常驻工具不该因为一次 UI 异常整进程消失。
+                // 实测闪退是 Window.Show() 对已关闭窗口抛 InvalidOperationException（CLR20r3 / 0xe0434352），
+                // 已在 PanelWindow/WebHostService 判活修复；这里再兜一层：凡是窗口生命周期的
+                // InvalidOperationException 一律吞掉并留痕，其他异常维持原行为（照常崩、留证据）。
+                if (e.Exception is InvalidOperationException)
+                {
+                    e.Handled = true;
+                    Log.Warn("未处理异常：已按窗口生命周期类异常吞掉（不退出），请查上一条堆栈");
+                }
+                else
+                {
+                    e.Handled = false;   // 照常崩溃，但日志里要留证据
+                }
             };
 
             var shell = new AppShell(opts);

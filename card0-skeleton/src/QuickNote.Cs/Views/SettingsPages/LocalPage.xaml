@@ -1,138 +1,194 @@
 <Page x:Class="QuickNote.Cs.Views.SettingsPages.LocalPage"
       xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
       xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-      Title="本地与远端"
+      xmlns:c="clr-namespace:QuickNote.Cs.Views.Controls"
+      Title="连接"
       Background="Transparent"
       FontFamily="Microsoft YaHei UI, Segoe UI"
       UseLayoutRounding="True">
+    <!--
+        卡R §2.3：设置页统一结构 —— ScrollViewer(24) → StackPanel → Section(Card) × N。
+        Section = Header(14px SemiBold) + SettingRow × N + Note(12px 灰，整段，只放底部)。
+        本页是「连接」组：本地 / WebDAV / 日志落盘 / CalDAV / 日历，五段。
+        页面内不再手写两列 Grid（行模型只有 SettingRow 一种）。
+    -->
     <Page.Resources>
-        <!-- 2026-11-28：页面内所有 TextBlock 默认用主题前景色（否则深色下标签是黑字，看不见） -->
         <Style TargetType="TextBlock">
             <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
         </Style>
     </Page.Resources>
     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-        <Grid Margin="24,20,24,20" IsSharedSizeScope="True">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto" MinWidth="120" SharedSizeGroup="SettingsLabel" />
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" />
-            </Grid.ColumnDefinitions>
-            <Grid.RowDefinitions>
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="*" />
-            </Grid.RowDefinitions>
+        <StackPanel Margin="24,20,24,28">
 
-            <TextBlock Grid.Row="0" Grid.ColumnSpan="3" Text="本地与远端"
-                       FontSize="18" FontWeight="SemiBold" Margin="0,0,0,16" />
+            <!-- ==================== 本地 ==================== -->
+            <Border Background="{DynamicResource ControlFillColorDefaultBrush}"
+                    BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
+                    BorderThickness="1" CornerRadius="6" Padding="16,2,16,2" Margin="0,0,0,14">
+                <StackPanel>
+                    <TextBlock Text="本地" FontSize="14" FontWeight="SemiBold" Margin="0,12,0,4" />
+                    <c:SettingRow Title="本地根目录" IsLast="True"
+                                  Description="留空 = 程序目录下的 data\notes">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBox x:Name="RootBox" VerticalContentAlignment="Center" />
+                            <Button Grid.Column="1" Content="浏览…" Width="80" Margin="8,0,0,0"
+                                    Click="OnBrowseLocalRootClick" />
+                        </Grid>
+                    </c:SettingRow>
+                </StackPanel>
+            </Border>
 
-            <TextBlock Grid.Row="1" Grid.Column="0" Text="本地根目录:"
-                       VerticalAlignment="Center" Margin="0,0,8,10" />
-            <TextBox x:Name="RootBox" Grid.Row="1" Grid.Column="1"
-                     Margin="0,0,8,10" VerticalContentAlignment="Center" />
-            <Button Grid.Row="1" Grid.Column="2" Content="浏览..." Width="80"
-                    Margin="0,0,0,10" Click="OnBrowseLocalRootClick" />
+            <!-- ==================== WebDAV ==================== -->
+            <Border Background="{DynamicResource ControlFillColorDefaultBrush}"
+                    BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
+                    BorderThickness="1" CornerRadius="6" Padding="16,2,16,2" Margin="0,0,0,14">
+                <StackPanel>
+                    <TextBlock Text="WebDAV" FontSize="14" FontWeight="SemiBold" Margin="0,12,0,4" />
+                    <c:SettingRow Title="服务器地址"
+                                  Description="例如 http://192.168.0.13:5005">
+                        <StackPanel>
+                            <TextBox x:Name="WebDavUrlBox" VerticalContentAlignment="Center" />
+                            <!-- 内网段被动提示：只提个醒，不拦保存、不改写输入、不弹模态 -->
+                            <TextBlock x:Name="UrlHint" Visibility="Collapsed"
+                                       TextWrapping="Wrap" FontSize="12" Margin="0,4,0,0"
+                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                        </StackPanel>
+                    </c:SettingRow>
+                    <c:SettingRow Title="账号">
+                        <TextBox x:Name="WebDavUserBox" VerticalContentAlignment="Center" />
+                    </c:SettingRow>
+                    <c:SettingRow Title="密码">
+                        <TextBox x:Name="WebDavPasswordBox" VerticalContentAlignment="Center" />
+                    </c:SettingRow>
+                    <c:SettingRow Title="根路径" Description="远端目录，例如 /Notes/Markdown">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBox x:Name="WebDavRootBox" VerticalContentAlignment="Center" />
+                            <Button Grid.Column="1" Content="测试连接" Width="80" Margin="8,0,0,0"
+                                    Click="OnTestWebDavClick" />
+                        </Grid>
+                    </c:SettingRow>
+                    <TextBlock FontSize="12" TextWrapping="Wrap" Margin="0,10,0,12"
+                               Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                               Text="四键填齐才启用远端；留空 = 只用本地。地址能连与否本机判断，这里只提示不拦保存。" />
+                </StackPanel>
+            </Border>
 
-            <TextBlock Grid.Row="2" Grid.Column="0" Text="WebDAV 服务器:"
-                       VerticalAlignment="Center" Margin="0,0,8,10" />
-            <!-- 地址框 + 内网段被动提示（HANDOFF E §2B）：提示只是「提个醒」，
-                 不拦保存、不改写输入、不弹模态。默认 Collapsed，只在解析出内网/回环 IP 或
-                 localhost/.local 时出现；域名一个字都不提示。 -->
-            <StackPanel Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" Margin="0,0,0,10">
-                <TextBox x:Name="WebDavUrlBox" VerticalContentAlignment="Center" />
-                <TextBlock x:Name="UrlHint" Visibility="Collapsed"
-                           TextWrapping="Wrap" FontSize="12" Margin="0,4,0,0"
-                           Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-            </StackPanel>
+            <!-- ==================== 日志落盘（卡P / P2 / P3） ==================== -->
+            <Border Background="{DynamicResource ControlFillColorDefaultBrush}"
+                    BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
+                    BorderThickness="1" CornerRadius="6" Padding="16,2,16,2" Margin="0,0,0,14">
+                <StackPanel>
+                    <TextBlock Text="日志落盘" FontSize="14" FontWeight="SemiBold" Margin="0,12,0,4" />
+                    <c:SettingRow Title="日志目录" Description="相对本地根，例如 journal">
+                        <TextBox x:Name="JournalDirBox" VerticalContentAlignment="Center" />
+                    </c:SettingRow>
+                    <c:SettingRow Title="存储位置">
+                        <ComboBox x:Name="JournalBackendBox" VerticalContentAlignment="Center">
+                            <ComboBoxItem Content="本地（local）" />
+                            <ComboBoxItem Content="WebDAV（远端）" />
+                        </ComboBox>
+                    </c:SettingRow>
+                    <c:SettingRow Title="文件名">
+                        <ComboBox x:Name="JournalNamingBox" VerticalContentAlignment="Center">
+                            <ComboBoxItem Content="一事件一文件（&lt;日期&gt;-&lt;标题&gt;.md）" />
+                            <ComboBoxItem Content="一天一文件（&lt;日期&gt;.md，追加）" />
+                        </ComboBox>
+                    </c:SettingRow>
+                    <c:SettingRow Title="内容位置" IsLast="True">
+                        <ComboBox x:Name="JournalBodyBox" VerticalContentAlignment="Center">
+                            <ComboBoxItem Content="备注节（## 备注）" />
+                            <ComboBoxItem Content="正文（标题下直接写）" />
+                        </ComboBox>
+                    </c:SettingRow>
+                    <TextBlock FontSize="12" TextWrapping="Wrap" Margin="0,10,0,12"
+                               Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                               Text="日志目录留空 = 不启用日历面板后端（不建目录、不写文件）。本地：写到「本地根/日志目录」，md 里记本地绝对路径；WebDAV：写到「WebDAV 根/日志目录」，md 里记可点开的 http 链接。改完保存后重启生效。" />
+                </StackPanel>
+            </Border>
 
-            <TextBlock Grid.Row="3" Grid.Column="0" Text="WebDAV 账号:"
-                       VerticalAlignment="Center" Margin="0,0,8,10" />
-            <TextBox x:Name="WebDavUserBox" Grid.Row="3" Grid.Column="1" Grid.ColumnSpan="2"
-                     Margin="0,0,0,10" VerticalContentAlignment="Center" />
+            <!-- ==================== CalDAV 账号 ==================== -->
+            <Border Background="{DynamicResource ControlFillColorDefaultBrush}"
+                    BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
+                    BorderThickness="1" CornerRadius="6" Padding="16,2,16,2" Margin="0,0,0,14">
+                <StackPanel>
+                    <TextBlock Text="CalDAV 账号" FontSize="14" FontWeight="SemiBold" Margin="0,12,0,4" />
+                    <c:SettingRow Title="CalDAV 地址"
+                                  Description="形如 http://host:5000/caldav.php/账号/">
+                        <TextBox x:Name="CalDavUrlBox" VerticalContentAlignment="Center" />
+                    </c:SettingRow>
+                    <c:SettingRow Title="CalDAV 账号">
+                        <TextBox x:Name="CalDavUserBox" VerticalContentAlignment="Center" />
+                    </c:SettingRow>
+                    <c:SettingRow Title="CalDAV 密码" IsLast="True">
+                        <TextBox x:Name="CalDavPasswordBox" VerticalContentAlignment="Center" />
+                    </c:SettingRow>
+                    <TextBlock FontSize="12" TextWrapping="Wrap" Margin="0,10,0,12"
+                               Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                               Text="CalDAV 与 WebDAV 各自独立保存、互不借用（群晖 5000 = CalDAV、5005 = WebDAV，端口不同）。只在「日历层 = CalDAV」时需要填这里。" />
+                </StackPanel>
+            </Border>
 
-            <TextBlock Grid.Row="4" Grid.Column="0" Text="WebDAV 密码:"
-                       VerticalAlignment="Center" Margin="0,0,8,10" />
-            <PasswordBox x:Name="WebDavPasswordBox" Grid.Row="4" Grid.Column="1" Grid.ColumnSpan="2"
-                         Margin="0,0,0,10" VerticalContentAlignment="Center" />
+            <!-- ==================== 日历 ==================== -->
+            <Border Background="{DynamicResource ControlFillColorDefaultBrush}"
+                    BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
+                    BorderThickness="1" CornerRadius="6" Padding="16,2,16,2" Margin="0,0,0,14">
+                <StackPanel>
+                    <TextBlock Text="日历" FontSize="14" FontWeight="SemiBold" Margin="0,12,0,4" />
+                    <c:SettingRow Title="日历层" Description="md = 只要文件 / local = 本机 ICS / caldav = 服务器日历">
+                        <ComboBox x:Name="CalendarBackendBox" VerticalContentAlignment="Center">
+                            <ComboBoxItem Content="不启用（none）" />
+                            <ComboBoxItem Content="本机（local）" />
+                            <ComboBoxItem Content="CalDAV（caldav）" />
+                        </ComboBox>
+                    </c:SettingRow>
+                    <c:SettingRow Title="日历位置" Description="仅「本机」时生效">
+                        <ComboBox x:Name="CalendarLocationBox" VerticalContentAlignment="Center">
+                            <ComboBoxItem Content="本地（local）" />
+                            <ComboBoxItem Content="WebDAV（远端）" />
+                        </ComboBox>
+                    </c:SettingRow>
+                    <c:SettingRow Title="日历目录" Description="默认 calendar">
+                        <TextBox x:Name="CalendarDirBox" VerticalContentAlignment="Center" />
+                    </c:SettingRow>
+                    <c:SettingRow Title="同步的日历" Description="勾选 = 面板显示它的事件">
+                        <StackPanel>
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                                <Button x:Name="FetchCalendarsButton" Content="连接并拉取日历列表"
+                                        Height="32" Padding="12,0" Click="OnFetchCalendarsClick" />
+                                <TextBlock x:Name="CalendarsStatusText" VerticalAlignment="Center" Margin="10,0,0,0"
+                                           FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                           Text="尚未拉取（先填上面的连接三键）" />
+                            </StackPanel>
+                            <Border BorderThickness="1" CornerRadius="4" MinHeight="120" MaxHeight="220"
+                                    BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
+                                    Background="{DynamicResource ControlFillColorDefaultBrush}">
+                                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                    <StackPanel x:Name="CalendarListPanel" Margin="6" />
+                                </ScrollViewer>
+                            </Border>
+                            <TextBox x:Name="CalendarIdBox" Visibility="Collapsed" />
+                        </StackPanel>
+                    </c:SettingRow>
+                    <c:SettingRow Title="事件链接前缀" IsLast="True"
+                                  Description="写进事件 DESCRIPTION 的 md 链接">
+                        <TextBox x:Name="CalendarLinkBaseBox" VerticalContentAlignment="Center"
+                                 TextChanged="OnCalendarLinkBaseTextChanged" />
+                    </c:SettingRow>
+                    <!-- 四态提示随输入变化（空 / 非法 / 合法内网 / 合法外网）；只提示，不校验、不阻塞、不标红 -->
+                    <TextBlock x:Name="CalendarLinkBaseNote"
+                               FontSize="12" TextWrapping="Wrap" Margin="0,10,0,12"
+                               Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                               Text="留空：事件里不写 md 链接（CalDAV 与 WebDAV 独立配置，不互相借用）。示例：https://dav.jianguoyun.com/dav/" />
+                </StackPanel>
+            </Border>
 
-            <TextBlock Grid.Row="5" Grid.Column="0" Text="WebDAV 根路径:"
-                       VerticalAlignment="Center" Margin="0,0,8,10" />
-            <TextBox x:Name="WebDavRootBox" Grid.Row="5" Grid.Column="1"
-                     Margin="0,0,8,10" VerticalContentAlignment="Center" />
-            <Button Grid.Row="5" Grid.Column="2" Content="测试连接" Width="80"
-                    Margin="0,0,0,10" Click="OnTestWebDavClick" />
-
-            <!-- 卡P：日历面板后端（日历 ↔ md）。空 = 不启用，面板与今天完全一样。 -->
-            <TextBlock Grid.Row="6" Grid.Column="0" Text="日志目录:"
-                       VerticalAlignment="Center" Margin="0,0,8,10" />
-            <StackPanel Grid.Row="6" Grid.Column="1" Grid.ColumnSpan="2" Margin="0,0,0,10">
-                <TextBox x:Name="JournalDirBox" VerticalContentAlignment="Center"
-                         ToolTip="journal_dir：相对本地根的目录名，例如 journal；留空 = 不启用" />
-                <TextBlock Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextWrapping="Wrap"
-                           FontSize="12" Margin="0,4,0,0"
-                           Text="journal_dir：相对本地根（或 WebDAV 根）的目录名，例如 journal。留空 = 不启用日历面板后端（不建目录、不写文件）。改完保存后重启生效。" />
-            </StackPanel>
-
-            <!-- 卡P3：落盘后端（本地 / WebDAV）。local 是默认 = 卡P/P2 现状。 -->
-            <TextBlock Grid.Row="7" Grid.Column="0" Text="存储位置:"
-                       VerticalAlignment="Center" Margin="0,0,8,10" />
-            <StackPanel Grid.Row="7" Grid.Column="1" Grid.ColumnSpan="2" Margin="0,0,0,10">
-                <ComboBox x:Name="JournalBackendBox" VerticalContentAlignment="Center"
-                          ToolTip="journal_backend：local = 写本地根；webdav = 写 WebDAV 根">
-                    <ComboBoxItem Content="本地（local）" />
-                    <ComboBoxItem Content="WebDAV（远端）" />
-                </ComboBox>
-                <TextBlock Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextWrapping="Wrap"
-                           FontSize="12" Margin="0,4,0,0"
-                           Text="本地：文件写到「本地根目录/日志目录」，md 里记的是本地绝对路径；WebDAV：文件写到「WebDAV 根/日志目录」，md 里记的是可点开的 http 链接（要求 url / 账号 / 根路径都填好）。" />
-            </StackPanel>
-
-            <!-- 卡P2：两个契约开关（只影响 journal_dir 后端写出来的 md；默认 = 卡P 现状） -->
-            <TextBlock Grid.Row="8" Grid.Column="0" Text="文件名:"
-                       VerticalAlignment="Center" Margin="0,0,8,10" />
-            <StackPanel Grid.Row="8" Grid.Column="1" Grid.ColumnSpan="2" Margin="0,0,0,10">
-                <ComboBox x:Name="JournalNamingBox" VerticalContentAlignment="Center"
-                          ToolTip="journal_naming：event = 一事件一文件；day = 一天一文件">
-                    <ComboBoxItem Content="一事件一文件（&lt;日期&gt;-&lt;标题&gt;.md）" />
-                    <ComboBoxItem Content="一天一文件（&lt;日期&gt;.md，追加）" />
-                </ComboBox>
-                <TextBlock Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextWrapping="Wrap"
-                           FontSize="12" Margin="0,4,0,0"
-                           Text="一事件一文件：每条一个 &lt;日期&gt;-&lt;标题&gt;.md；一天一文件：当天所有条目写进同一个 &lt;日期&gt;.md，条目之间用 --- 分隔。" />
-            </StackPanel>
-
-            <TextBlock Grid.Row="9" Grid.Column="0" Text="内容位置:"
-                       VerticalAlignment="Center" Margin="0,0,8,10" />
-            <StackPanel Grid.Row="9" Grid.Column="1" Grid.ColumnSpan="2" Margin="0,0,0,10">
-                <ComboBox x:Name="JournalBodyBox" VerticalContentAlignment="Center"
-                          ToolTip="journal_body：note = 写进「## 备注」节；body = 直接作为正文">
-                    <ComboBoxItem Content="备注节（## 备注）" />
-                    <ComboBoxItem Content="正文（标题下直接写）" />
-                </ComboBox>
-                <TextBlock Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextWrapping="Wrap"
-                           FontSize="12" Margin="0,4,0,0"
-                           Text="备注节：内容写进「## 备注」小节；正文：内容直接作为标题下的正文，不建备注节。" />
-            </StackPanel>
-
-            <!-- 卡T：日历层（可插拔）。none = 现状（md 即源，日历层零调用）。 -->
-            <TextBlock Grid.Row="14" Grid.ColumnSpan="3" Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextWrapping="Wrap"
-                       Text="示例: 服务器 http://192.168.0.13:5005  根路径 /Notes/Markdown&#x0a;留空本地根目录 = 使用默认 data/notes；远端四键留空 = 不启用远端。" />
-        </Grid>
+        </StackPanel>
     </ScrollViewer>
 </Page>

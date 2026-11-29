@@ -9,6 +9,7 @@
     <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
@@ -24,7 +25,24 @@
             </StackPanel>
         </Border>
 
-        <TreeView x:Name="Tree" Grid.Row="1" BorderThickness="0" Background="Transparent"
+        <!-- 卡VW §3.1：过滤框坐进树面板，**在树控件上方、同一面板内**，宽度随面板。
+             过滤即检索：结果用现有节点形状（FileTreeNode）重建一棵带祖先链的树；
+             清空 / Esc 复位回原来的懒加载树（不重新拉一次，远端会卡死）。 -->
+        <Border Grid.Row="1" BorderThickness="0,0,0,1"
+                BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}">
+            <Grid Margin="6,4">
+                <TextBox x:Name="FilterBox" MinHeight="26" Padding="6,3"
+                         VerticalContentAlignment="Center"
+                         TextChanged="OnFilterTextChanged"
+                         PreviewKeyDown="OnFilterKeyDown"
+                         ToolTip="按文件名过滤（Esc 或清空复位）" />
+                <TextBlock x:Name="FilterPlaceholder" Text="过滤文件名…" Margin="10,0,0,0"
+                           VerticalAlignment="Center" IsHitTestVisible="False"
+                           Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+            </Grid>
+        </Border>
+
+        <TreeView x:Name="Tree" Grid.Row="2" BorderThickness="0" Background="Transparent"
                   Margin="2"
                   PreviewMouseLeftButtonDown="OnTreePreviewLeftDown"
                   PreviewMouseRightButtonDown="OnTreeRightButtonDown">
@@ -44,6 +62,8 @@
                     <MenuItem x:Name="CtxRefresh" Header="刷新" Click="OnCtxRefreshClick" />
                     <MenuItem x:Name="CtxOpenLocation" Header="打开定位" Click="OnCtxOpenLocationClick" />
                     <MenuItem x:Name="CtxDeleteCache" Header="删除缓存记录" Click="OnCtxDeleteCacheClick" />
+                    <!-- 卡U §2.3：只对 __unsaved_*.md（临时根下带 [存档] 的节点）亮 -->
+                    <MenuItem x:Name="CtxDeleteArchive" Header="删除存档" Click="OnCtxDeleteArchiveClick" />
                 </ContextMenu>
             </TreeView.ContextMenu>
         </TreeView>

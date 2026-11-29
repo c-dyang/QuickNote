@@ -123,7 +123,7 @@ namespace QuickNote.Cs
         {
             try
             {
-                var p = window.CurrentPreviewPane;
+                var p = window.CurrentPreviewPane as System.Windows.FrameworkElement;
                 if (p == null) return "<null>";
                 return p.ActualWidth.ToString("0") + "x" + p.ActualHeight.ToString("0");
             }

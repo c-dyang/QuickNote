@@ -1,6 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
+using CalDavService;
 
 namespace QuickNote.Cs.Services
 {
@@ -10,6 +14,13 @@ namespace QuickNote.Cs.Services
     /// </summary>
     internal sealed class PanelEventItem
     {
+        internal PanelEventItem()
+        {
+            // 卡Q：缺省 = 全天（-1）。md 源不写这两个字段，所以面板 JSON 里它就是 -1/-1。
+            StartMin = EventTime.AllDayMinute;
+            EndMin = EventTime.AllDayMinute;
+        }
+
         public string Uid { get; set; }
         public string CalendarId { get; set; }
         public string Summary { get; set; }
@@ -18,6 +29,13 @@ namespace QuickNote.Cs.Services
         public bool AllDay { get; set; }
         /// <summary>非全天事件的开始时间（本卡的 md 源恒为 null）。</summary>
         public string Start { get; set; }
+
+        /// <summary>
+        /// 卡Q：开始 / 结束时间的「当天分钟数」（0–1439；<c>-1</c> = 全天）。
+        /// 与 <see cref="EventTime"/> 的换算口径一致：不做时区换算，拿到什么写什么。
+        /// </summary>
+        public int StartMin { get; set; }
+        public int EndMin { get; set; }
 
         /// <summary>
         /// 卡T：条目与 md 的绑定状态（bound / missing / orphan），默认 null（= 不出这个字段）。
@@ -33,8 +51,9 @@ namespace QuickNote.Cs.Services
         public string Path { get; set; }
 
         /// <summary>
-        /// 2026-11-28：md 后端（local / webdav）。点击时按它选 store ——
+        /// 2026-11-28：md 后端（local / webdav / url）。点击时按它选 store ——
         /// 之前只拼本机路径，WebDAV 上的 md 根本打不开。
+        /// 卡Q：<c>url</c> = 事件里的链接剥不掉 base，交给系统浏览器（不许猜路径）。
         /// </summary>
         public string Backend { get; set; }
 
@@ -67,17 +86,160 @@ namespace QuickNote.Cs.Services
         /// <summary>date → 当天事件数（前端日期格下面的小点）。</summary>
         public Dictionary<string, int> Dots { get; private set; }
         public List<PanelCalendar> Calendars { get; private set; }
+
+        /// <summary>
+        /// 卡P-bindings：date → 这一天绑定的 docs（来自 <c>data\bindings.json</c>，与事件**并列、互不覆盖**）。
+        /// 语义上「有值」= 源已经填过（哪怕空表）；<c>null</c> = 这个源不管绑定表，由后端自己补。
+        /// 不序列化进 events[] —— 它只出现在 bootstrap 的 <c>docs</c> 字段里。
+        /// </summary>
+        public Dictionary<string, List<DayDoc>> Docs { get; set; }
+
+        /// <summary>深拷贝（缓存交出副本，调用方改不动缓存里的那份）。</summary>
+        internal PanelQueryResult Clone()
+        {
+            var copy = new PanelQueryResult();
+            copy.Configured = Configured;
+            for (int i = 0; i < Events.Count; i++)
+            {
+                PanelEventItem e = Events[i];
+                copy.Events.Add(new PanelEventItem
+                {
+                    Uid = e.Uid,
+                    CalendarId = e.CalendarId,
+                    Summary = e.Summary,
+                    Date = e.Date,
+                    AllDay = e.AllDay,
+                    Start = e.Start,
+                    StartMin = e.StartMin,
+                    EndMin = e.EndMin,
+                    Binding = e.Binding,
+                    Path = e.Path,
+                    Backend = e.Backend,
+                    RelPath = e.RelPath
+                });
+            }
+            foreach (KeyValuePair<string, int> kv in Dots) copy.Dots[kv.Key] = kv.Value;
+            for (int i = 0; i < Calendars.Count; i++)
+            {
+                PanelCalendar c = Calendars[i];
+                copy.Calendars.Add(new PanelCalendar { Id = c.Id, Name = c.Name });
+            }
+            return copy;
+        }
+    }
+
+    /// <summary>
+    /// 卡Q：事件时间的唯一换算口 —— 内部统一「当天分钟数」。
+    ///
+    ///   · 全天：<c>startMin = endMin = -1</c>；
+    ///   · 时间段：0–1439，且 <c>endMin &gt; startMin</c>；
+    ///   · 缺结束时间（只有 DTSTART）：<c>startMin + 60</c> 兜底。
+    ///
+    /// 口径是「拿到什么写什么」：直接取 <see cref="DateTimeOffset.DateTime"/> 的墙钟，
+    /// 不做时区换算（本地日历给的就是本地墙钟，CalDAV 给的偏移由库自己处理）。
+    /// 参考实现：<c>~/.dsh/skills/caldav-calendar-shell/references/event-time-model.md</c>。
+    /// </summary>
+    internal static class EventTime
+    {
+        /// <summary><c>-1</c> = 全天（与参考实现的 CalEvent 一致）。</summary>
+        internal const int AllDayMinute = -1;
+
+        internal const int MinutesPerDay = 1440;
+
+        /// <summary>缺 DTEND / 零时长时的兜底时长（分钟）。</summary>
+        internal const int DefaultDurationMinutes = 60;
+
+        internal static int MinuteOf(DateTime when)
+        {
+            return when.Hour * 60 + when.Minute;
+        }
+
+        /// <summary>日期的 <c>HH:mm</c>（结束时间用；越界按 23:59 收口）。</summary>
+        internal static string TextOf(int minute)
+        {
+            if (minute < 0) return null;
+            int m = minute > MinutesPerDay - 1 ? MinutesPerDay - 1 : minute;
+            return (m / 60).ToString("00", CultureInfo.InvariantCulture)
+                   + ":" + (m % 60).ToString("00", CultureInfo.InvariantCulture);
+        }
+
+        /// <summary>把 DTO 的时间拆成分钟制（读入口）。</summary>
+        internal static void Read(CalendarEventDto ev, out int startMin, out int endMin)
+        {
+            if (ev == null)
+            {
+                startMin = AllDayMinute;
+                endMin = AllDayMinute;
+                return;
+            }
+            if (ev.IsAllDay)
+            {
+                startMin = AllDayMinute;
+                endMin = AllDayMinute;
+                return;
+            }
+
+            int start = MinuteOf(ev.Start.DateTime);
+            int end = MinuteOf(ev.End.DateTime);
+            if (end <= start) end = start + DefaultDurationMinutes;
+            if (end > MinutesPerDay - 1) end = MinutesPerDay - 1;
+            if (end <= start) start = end - DefaultDurationMinutes;   // 23:30 起的短事件：往前收口
+
+            startMin = start;
+            endMin = end;
+        }
+
+        /// <summary>
+        /// 把分钟制装成日历层要的 DTO 时间（写出口）。全天事件的 DTEND 由日历层写成次日（RFC5545 排他）。
+        /// </summary>
+        internal static void Apply(string date, int startMin, int endMin,
+                                   out DateTimeOffset start, out DateTimeOffset end, out bool allDay)
+        {
+            DateTime day;
+            if (!DateTime.TryParseExact((date ?? string.Empty).Trim(), "yyyy-MM-dd",
+                                        CultureInfo.InvariantCulture, DateTimeStyles.None, out day))
+            {
+                day = DateTime.Today;
+            }
+
+            TimeSpan offset = TimeZoneInfo.Local.GetUtcOffset(day);
+
+            if (startMin <= AllDayMinute)
+            {
+                // 全天：调用方没给开始时间（-1）。DTEND 由日历层写成次日（RFC5545 排他）。
+                allDay = true;
+                start = new DateTimeOffset(day.Date, offset);
+                end = start.AddDays(1);
+                return;
+            }
+
+            // 只给了开始没给结束（endMin <= startMin）⇒ 兜底 +60 分钟，绝不留负时长
+            allDay = false;
+            int s = Clamp(startMin);
+            int e = endMin <= s ? s + DefaultDurationMinutes : Clamp(endMin);
+            if (e <= s) e = s + DefaultDurationMinutes;
+
+            start = new DateTimeOffset(day.Date, offset).AddMinutes(s);
+            end = new DateTimeOffset(day.Date, offset).AddMinutes(e);
+        }
+
+        private static int Clamp(int minute)
+        {
+            if (minute < 0) return 0;
+            if (minute > MinutesPerDay - 1) return MinutesPerDay - 1;
+            return minute;
+        }
     }
 
     /// <summary>
     /// 面板事件的「源」接缝（卡P）。
     ///
     /// 日历 ↔ md 的最终架构还没定：
-    ///   · 方案 B（md 即日程）：<see cref="MdJournalSource"/> —— 本卡实现的唯一实现；
-    ///   · 方案 A（CalDAV 为源）：将来加一个 <c>CalDavSource</c>，把 card1-caldav 的
-    ///     <c>ICalendarService</c> 包进来即可，**面板后端与前端都不用改**。
+    ///   · 方案 B（md 即日程）：<see cref="MdJournalSource"/>；
+    ///   · 方案 A（CalDAV 为源）：<see cref="CalDavSource"/>（卡Q 起已实现）。
     ///
-    /// 本卡刻意**不**引用 <c>ICalendarService</c>：架构 A 还没拍板，接线属于那张卡。
+    /// 卡Q 刻意**不**改这张接口的方法签名：md 源在禁改清单里，加一个可选参数会波及它。
+    /// 需要时间段建事件的调用方改用 <see cref="IPanelTimedEventSource"/>（能力接口）。
     /// </summary>
     internal interface IPanelEventSource
     {
@@ -89,26 +251,308 @@ namespace QuickNote.Cs.Services
     }
 
     /// <summary>
-    /// 预留：架构 A（CalDAV 为源）的实现位。**本卡不实现**，只留形状与注释，
-    /// 确保将来只需填这一个类，不动 <see cref="PanelApiBridge"/> 与 panel.html。
-    ///
-    /// 将来要做的（备忘，别现在做）：
-    ///   1. 配置里加 <c>caldav { url, user, password, calendar }</c>；
-    ///   2. 用 <c>CalDavServiceFactory.Create(baseUrl, user, password)</c> 建 <c>ICalendarService</c>；
-    ///   3. ListAsync → <c>GetEventsAsync(calendarId, from, to)</c>；
-    ///      CreateAsync → <c>CreateEventAsync</c>，再把 VEVENT 的 DESCRIPTION 写成 md 的链接；
-    ///   4. 事件落 md 仍走本卡的 <see cref="MdJournalSource"/>（写文件那半截是共用的）。
+    /// 卡Q：可选能力 —— 带时间段建事件。只有日历层实现它；实现者收到 <c>-1</c> 即按全天处理。
+    /// 后端用 <c>as</c> 探测，不实现就退回 <see cref="IPanelEventSource.CreateAsync"/>（零行为变化）。
     /// </summary>
-    internal sealed class CalDavSource : IPanelEventSource
+    internal interface IPanelTimedEventSource
     {
-        public Task<PanelQueryResult> ListAsync(DateTime from, DateTime to)
+        Task<string> CreateAsync(string date, string summary, string calendarId, int startMin, int endMin);
+    }
+
+    /// <summary>
+    /// 卡Q：CalDAV 事件源 —— 直接把 card1-caldav 的 <see cref="ICalendarService"/> 当事件来源。
+    ///
+    /// 三条硬约束（都是历史踩过的坑）：
+    ///   · <b>窗口**由本类兜底过滤**</b>：服务器各自的「含不含端点」不一致，假实现也可能返回全量；
+    ///   · <b>single-flight + 5 分钟 TTL</b>：面板打开会连拉两次（历史已知问题），
+    ///     同一窗口并发只发一次，5 分钟内重入走缓存；
+    ///   · <b>绝不回落 md</b>：本类不认识 md，失败就往上抛，由后端转 configured:false / error。
+    /// </summary>
+    internal sealed class CalDavSource : IPanelEventSource, IPanelTimedEventSource
+    {
+        private static readonly TimeSpan CacheTtl = TimeSpan.FromMinutes(5);
+
+        private readonly ICalendarService _cal;
+        private readonly List<string> _enabledIds;
+        private readonly string _writeId;
+        private readonly string _linkBase;
+        private readonly string _journalDir;
+        private readonly object _gate = new object();
+
+        private string _cacheKey;
+        private DateTime _cacheAtUtc;
+        private PanelQueryResult _cacheResult;
+        private string _inflightKey;
+        private Task<PanelQueryResult> _inflight;
+
+        /// <param name="cal">已装好的日历服务（多日历请先包 <see cref="MultiCalendarService"/>）。</param>
+        /// <param name="enabledIds">参与同步的日历 id（空 = 由 <see cref="MultiCalendarService"/> 自己决定）。</param>
+        /// <param name="writeId">新建事件落到哪个日历（空 = 第一个）。</param>
+        /// <param name="linkBase">事件 DESCRIPTION 用的绝对链接前缀（含 dav root；空 = 只写相对路径？不写 —— 见 NOTES）。</param>
+        /// <param name="journalDir">md 相对目录（只用于反解，本类不建 md）。</param>
+        internal CalDavSource(ICalendarService cal, IEnumerable<string> enabledIds, string writeId,
+                              string linkBase, string journalDir)
         {
-            throw new NotSupportedException("journal_source=caldav 未实现（架构 A 待定，本卡只做 md）");
+            if (cal == null) throw new ArgumentNullException("cal");
+            _cal = cal;
+            _enabledIds = (enabledIds ?? Enumerable.Empty<string>())
+                .Where(s => !string.IsNullOrWhiteSpace(s))
+                .Select(s => s.Trim())
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+            _writeId = (writeId ?? string.Empty).Trim();
+            _linkBase = (linkBase ?? string.Empty).Trim().TrimEnd('/');
+            _journalDir = MdJournalSource.NormalizeDir(journalDir);
         }
+
+        /// <summary>底层日历服务被真正调用过几次（selftest 的 cache-hit 断言只看这个）。</summary>
+        internal int FetchCount { get; private set; }
+
+        internal string LinkBase { get { return _linkBase; } }
+
+        private string WriteTarget
+        {
+            get
+            {
+                if (_writeId.Length > 0) return _writeId;
+                return _enabledIds.Count > 0 ? _enabledIds[0] : string.Empty;
+            }
+        }
+
+        // ============================================================
+        // 读
+        // ============================================================
+
+        public async Task<PanelQueryResult> ListAsync(DateTime from, DateTime to)
+        {
+            string key = CacheKeyOf(from, to);
+
+            Task<PanelQueryResult> pending;
+            lock (_gate)
+            {
+                if (_cacheResult != null && string.Equals(_cacheKey, key, StringComparison.Ordinal)
+                    && DateTime.UtcNow - _cacheAtUtc < CacheTtl)
+                {
+                    Log.Info("CalDAV 源：命中缓存 " + key);
+                    return _cacheResult.Clone();
+                }
+
+                if (_inflight != null && string.Equals(_inflightKey, key, StringComparison.Ordinal))
+                {
+                    pending = _inflight;   // single-flight：同一窗口并发只发一次
+                }
+                else
+                {
+                    pending = LoadAsync(from, to, key);
+                    _inflight = pending;
+                    _inflightKey = key;
+                }
+            }
+
+            PanelQueryResult fresh = await pending.ConfigureAwait(true);
+
+            lock (_gate)
+            {
+                if (ReferenceEquals(_inflight, pending))
+                {
+                    _inflight = null;
+                    _inflightKey = null;
+                }
+            }
+            return fresh.Clone();
+        }
+
+        private async Task<PanelQueryResult> LoadAsync(DateTime from, DateTime to, string key)
+        {
+            DateTimeOffset fromOffset = ToOffset(from);
+            DateTimeOffset toOffset = ToOffset(to).AddDays(1).AddTicks(-1);   // 两端都含
+
+            FetchCount++;
+            Log.Info("CalDAV 源：拉取 " + key + " 第 " + FetchCount + " 次");
+
+            IReadOnlyList<CalendarEventDto> raw = await _cal.GetEventsAsync(WriteTarget, fromOffset, toOffset)
+                                                         .ConfigureAwait(true);
+
+            var result = new PanelQueryResult { Configured = true };
+            if (raw != null)
+            {
+                for (int i = 0; i < raw.Count; i++)
+                {
+                    CalendarEventDto ev = raw[i];
+                    if (ev == null) continue;
+                    if (!InWindow(ev, from, to)) continue;
+
+                    int startMin, endMin;
+                    EventTime.Read(ev, out startMin, out endMin);
+
+                    result.Events.Add(new PanelEventItem
+                    {
+                        Uid = ev.Uid ?? string.Empty,
+                        CalendarId = CalendarIdOf(ev),
+                        Summary = ev.Summary,
+                        Date = ev.Start.DateTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                        AllDay = ev.IsAllDay,
+                        Start = ev.IsAllDay ? null : EventTime.TextOf(startMin),
+                        StartMin = startMin,
+                        EndMin = endMin
+                    });
+                }
+            }
+
+            result.Events.Sort(CompareEvents);
+            for (int i = 0; i < result.Events.Count; i++)
+            {
+                string d = result.Events[i].Date;
+                if (string.IsNullOrEmpty(d)) continue;
+                int n;
+                result.Dots.TryGetValue(d, out n);
+                result.Dots[d] = n + 1;
+            }
+
+            var ids = _enabledIds.Count > 0 ? _enabledIds : new List<string> { WriteTarget };
+            for (int i = 0; i < ids.Count; i++)
+            {
+                if (string.IsNullOrEmpty(ids[i])) continue;
+                result.Calendars.Add(new PanelCalendar { Id = ids[i], Name = ids[i] });
+            }
+
+            lock (_gate)
+            {
+                _cacheKey = key;
+                _cacheAtUtc = DateTime.UtcNow;
+                _cacheResult = result.Clone();
+            }
+            return result;
+        }
+
+        /// <summary>同窗口 key = (from, to, enabledIds)。</summary>
+        private string CacheKeyOf(DateTime from, DateTime to)
+        {
+            return from.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
+                   + "~" + to.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
+                   + "|" + (_writeId.Length == 0 ? "-" : _writeId)
+                   + "|" + string.Join(",", _enabledIds);
+        }
+
+        private string CalendarIdOf(CalendarEventDto ev)
+        {
+            // DTO 不带日历归属：单日历就是写入口，多日历由 MultiCalendarService 合并后也只有一个写入口
+            return WriteTarget.Length == 0 ? "journal" : WriteTarget;
+        }
+
+        private static bool InWindow(CalendarEventDto ev, DateTime from, DateTime to)
+        {
+            DateTime start = ev.Start.DateTime.Date;
+            if (start > to.Date) return false;
+            if (start < from.Date) return false;
+            return true;
+        }
+
+        // ============================================================
+        // 写
+        // ============================================================
 
         public Task<string> CreateAsync(string date, string summary, string calendarId)
         {
-            throw new NotSupportedException("journal_source=caldav 未实现（架构 A 待定，本卡只做 md）");
+            return CreateAsync(date, summary, calendarId, EventTime.AllDayMinute, EventTime.AllDayMinute);
+        }
+
+        public async Task<string> CreateAsync(string date, string summary, string calendarId,
+                                              int startMin, int endMin)
+        {
+            DateTimeOffset start, end;
+            bool allDay;
+            EventTime.Apply(date, startMin, endMin, out start, out end, out allDay);
+
+            var dto = new CalendarEventDto
+            {
+                Uid = NewUid(date),
+                Summary = summary ?? string.Empty,
+                Start = start,
+                End = end,
+                IsAllDay = allDay,
+                Description = DescriptionFor(date, summary)
+            };
+
+            string target = string.IsNullOrWhiteSpace(calendarId)
+                ? WriteTarget
+                : calendarId.Trim();
+
+            string uid = await _cal.CreateEventAsync(target, dto).ConfigureAwait(true);
+            Invalidate();
+
+            Log.Info("CalDAV 源：已建事件 uid=" + uid + " cal=" + target + " allDay=" + allDay
+                     + " startMin=" + startMin + " endMin=" + endMin);
+            return uid;
+        }
+
+        /// <summary>
+        /// DESCRIPTION = md 的**完整绝对链接**（手机只能读事件详情，相对路径点不开）。
+        /// base 没配 ⇒ 不写链接（宁可空着，也不写相对路径 —— 那会让人以为是有效地址）。
+        /// </summary>
+        private string DescriptionFor(string date, string summary)
+        {
+            string rel = JournalRelPath(date, summary);
+            if (rel == null) return null;
+            return DayBindingStore.MakeEventUrl(_linkBase, rel);
+        }
+
+        /// <summary>md 的 journal 相对路径（与 MdJournalSource 的命名规则同源）。</summary>
+        private string JournalRelPath(string date, string summary)
+        {
+            DateTime day;
+            if (!DateTime.TryParseExact((date ?? string.Empty).Trim(), "yyyy-MM-dd",
+                                        CultureInfo.InvariantCulture, DateTimeStyles.None, out day))
+            {
+                return null;
+            }
+
+            string title = (summary ?? string.Empty).Trim();
+            if (title.Length == 0) title = MdJournalSource.EmptySlug;
+            string file = day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
+                          + "-" + MdJournalSource.Slugify(title) + ".md";
+
+            return _journalDir.Length == 0 ? file : _journalDir + "/" + file;
+        }
+
+        internal static string NewUid(string date)
+        {
+            DateTime day;
+            if (!DateTime.TryParseExact((date ?? string.Empty).Trim(), "yyyy-MM-dd",
+                                        CultureInfo.InvariantCulture, DateTimeStyles.None, out day))
+            {
+                day = DateTime.Today;
+            }
+            return "qn-event:" + day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
+                   + "-" + Guid.NewGuid().ToString("N").Substring(0, 8);
+        }
+
+        private void Invalidate()
+        {
+            lock (_gate)
+            {
+                _cacheResult = null;
+                _cacheKey = null;
+                _inflight = null;
+                _inflightKey = null;
+            }
+        }
+
+        private static DateTimeOffset ToOffset(DateTime value)
+        {
+            return new DateTimeOffset(value.Date, TimeZoneInfo.Local.GetUtcOffset(value.Date));
+        }
+
+        private static int CompareEvents(PanelEventItem a, PanelEventItem b)
+        {
+            int byDate = string.CompareOrdinal(a.Date, b.Date);
+            if (byDate != 0) return byDate;
+
+            int byTime = a.StartMin.CompareTo(b.StartMin);   // 全天（-1）排在最前
+            if (byTime != 0) return byTime;
+
+            return string.Compare(a.Summary ?? string.Empty, b.Summary ?? string.Empty,
+                                  StringComparison.CurrentCulture);
         }
     }
 }

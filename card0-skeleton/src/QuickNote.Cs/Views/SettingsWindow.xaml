@@ -4,8 +4,8 @@
         xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
         xmlns:pages="clr-namespace:QuickNote.Cs.Views.SettingsPages"
         Title="设置"
-        Width="760" Height="620"
-        MinWidth="680" MinHeight="520"
+        Width="820" Height="660"
+        MinWidth="720" MinHeight="540"
         ShowInTaskbar="False"
         WindowStartupLocation="CenterOwner"
         Icon="pack://application:,,,/Assets/quicknote.ico"
@@ -17,12 +17,30 @@
         PreviewKeyDown="OnWindowPreviewKeyDown">
     <Grid>
         <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <!-- ==================== 左侧导航 + 右侧内容（RunEver 同构） ==================== -->
-        <ui:NavigationView x:Name="Nav" Grid.Row="0"
+        <!-- ==================== 顶部搜索（卡R §2.3：7 页共用一处实现） ==================== -->
+        <Grid Grid.Row="0" Margin="14,12,14,2">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <ui:TextBox x:Name="SearchBox"
+                        PlaceholderText="搜索设置项（标题 / 说明）…"
+                        VerticalContentAlignment="Center"
+                        TextChanged="OnSearchTextChanged" />
+            <TextBlock x:Name="SearchEmptyText" Grid.Column="1"
+                       Text="无匹配" Visibility="Collapsed"
+                       VerticalAlignment="Center" Margin="10,0,2,0"
+                       FontSize="12"
+                       Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+        </Grid>
+
+        <!-- ==================== 左侧导航 + 右侧内容（6 组） ==================== -->
+        <ui:NavigationView x:Name="Nav" Grid.Row="1"
                            PaneDisplayMode="Left"
                            IsPaneOpen="True"
                            OpenPaneLength="180"
@@ -32,15 +50,21 @@
                            Transition="None"
                            PaneTitle="设置">
             <ui:NavigationView.MenuItems>
-                <ui:NavigationViewItem Content="本地与远端"
-                                       Icon="{ui:SymbolIcon Folder24}"
+                <!-- 连接 = 本地 + WebDAV + CalDAV 三键（卡R 合并页） -->
+                <ui:NavigationViewItem Content="连接"
+                                       Icon="{ui:SymbolIcon Cloud24}"
                                        TargetPageType="{x:Type pages:LocalPage}"
                                        NavigationCacheMode="Required" />
-            <!-- 2026-11-28：日历单独一页（WebDAV 与 CalDAV 分开配） -->
-            <ui:NavigationViewItem Content="日历"
-                                   Icon="{ui:SymbolIcon Calendar24}"
-                                   TargetPageType="{x:Type pages:CalendarPage}" />
-                <ui:NavigationViewItem Content="追加摘录"
+                <!-- 外观 = 界面主题 + 预览主题 + 标签配色开关（原来在 Footer，卡R 提到顶级） -->
+                <ui:NavigationViewItem Content="外观"
+                                       Icon="{ui:SymbolIcon DarkTheme24}"
+                                       TargetPageType="{x:Type pages:AppearancePage}"
+                                       NavigationCacheMode="Required" />
+                <ui:NavigationViewItem Content="编辑"
+                                       Icon="{ui:SymbolIcon TextFont24}"
+                                       TargetPageType="{x:Type pages:EditorPage}"
+                                       NavigationCacheMode="Required" />
+                <ui:NavigationViewItem Content="追加"
                                        Icon="{ui:SymbolIcon DocumentAdd24}"
                                        TargetPageType="{x:Type pages:AppendPage}"
                                        NavigationCacheMode="Required" />
@@ -48,29 +72,15 @@
                                        Icon="{ui:SymbolIcon Keyboard24}"
                                        TargetPageType="{x:Type pages:HotkeyPage}"
                                        NavigationCacheMode="Required" />
-                <ui:NavigationViewItem Content="编辑器"
-                                       Icon="{ui:SymbolIcon TextFont24}"
-                                       TargetPageType="{x:Type pages:EditorPage}"
-                                       NavigationCacheMode="Required" />
-                <ui:NavigationViewItem Content="缓存与诊断"
+                <ui:NavigationViewItem Content="诊断"
                                        Icon="{ui:SymbolIcon Database24}"
                                        TargetPageType="{x:Type pages:DiagPage}"
                                        NavigationCacheMode="Required" />
             </ui:NavigationView.MenuItems>
-
-            <!-- HANDOFF C §2B：外观页（主题）。
-                 放在 FooterMenuItems 而不是 MenuItems：批K 的 nav-items 断言是"顶级菜单项恰好 5 个"，
-                 那条既有断言不许改数值；页脚同样是一级可点导航项，点击行为与顶级项一致。 -->
-            <ui:NavigationView.FooterMenuItems>
-                <ui:NavigationViewItem Content="外观"
-                                       Icon="{ui:SymbolIcon DarkTheme24}"
-                                       TargetPageType="{x:Type pages:AppearancePage}"
-                                       NavigationCacheMode="Required" />
-            </ui:NavigationView.FooterMenuItems>
         </ui:NavigationView>
 
         <!-- ==================== 底部按钮（不放进页面） ==================== -->
-        <Grid Grid.Row="1" Margin="16,8,16,12">
+        <Grid Grid.Row="2" Margin="16,8,16,12">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
@@ -88,7 +98,7 @@
 
         <!-- 卡R0：「检查更新」这类瞬时反馈（右下角浮层，避开底部按钮条） -->
         <ui:SnackbarPresenter x:Name="SnackbarHost"
-                              Grid.RowSpan="2"
+                              Grid.RowSpan="3"
                               Panel.ZIndex="100"
                               HorizontalAlignment="Right"
                               VerticalAlignment="Bottom"

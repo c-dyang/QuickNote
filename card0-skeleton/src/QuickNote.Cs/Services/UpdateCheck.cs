@@ -121,7 +121,8 @@ namespace QuickNote.Cs.Services
         }
 
         /// <summary>
-        /// "v3.0.10" → [3,0,10]。只认「点分隔的非负整数」，出现别的字符（含 -beta）即失败。
+        /// "v3.0.10" → [3,0,10]；日期线标签 "2026-11-29" / "v2026.11.29" / "2026_11_29" → [2026,11,29]。
+        /// 只认「点/横线/下划线分隔的非负整数」，出现别的字符（含 -beta）即失败。
         /// </summary>
         private static bool TryParseVersion(string text, out int[] parts)
         {
@@ -131,6 +132,42 @@ namespace QuickNote.Cs.Services
             string s = text.Trim();
             if (s[0] == 'v' || s[0] == 'V') s = s.Substring(1).Trim();
             if (s.Length == 0) return false;
+
+            // 日期线 tag：发布用日期打标签，必须和 semver 一样可比较（2026-11-30 > 2026-11-29）
+            Match dateLike = Regex.Match(s, @"^(\d{4})[-._](\d{1,2})[-._](\d{1,2})$");
+            if (dateLike.Success)
+            {
+                int y, mo, d;
+                if (!int.TryParse(dateLike.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out y)
+                    || !int.TryParse(dateLike.Groups[2].Value, NumberStyles.None, CultureInfo.InvariantCulture, out mo)
+                    || !int.TryParse(dateLike.Groups[3].Value, NumberStyles.None, CultureInfo.InvariantCulture, out d))
+                {
+                    return false;
+                }
+                if (mo < 1 || mo > 12 || d < 1 || d > 31) return false;
+                parts = new[] { y, mo, d };
+                return true;
+            }
+
+            // 混合线 tag：<线号>-<YYYY-MM-DD>[.<序号>]，例如 v3-2026-11-28.3（本仓库实际用的发布标签）
+            Match mixed = Regex.Match(s, @"^(\d{1,3})[-._](\d{4})[-._](\d{1,2})[-._](\d{1,2})(?:[-._](\d{1,4}))?$");
+            if (mixed.Success)
+            {
+                int line, y, mo, d, seq = 0;
+                if (!int.TryParse(mixed.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out line)
+                    || !int.TryParse(mixed.Groups[2].Value, NumberStyles.None, CultureInfo.InvariantCulture, out y)
+                    || !int.TryParse(mixed.Groups[3].Value, NumberStyles.None, CultureInfo.InvariantCulture, out mo)
+                    || !int.TryParse(mixed.Groups[4].Value, NumberStyles.None, CultureInfo.InvariantCulture, out d))
+                {
+                    return false;
+                }
+                if (mo < 1 || mo > 12 || d < 1 || d > 31) return false;
+                if (mixed.Groups[5].Success
+                    && !int.TryParse(mixed.Groups[5].Value, NumberStyles.None, CultureInfo.InvariantCulture, out seq)) return false;
+                // 比较口径：日期为主、同日按序号；线号只在完全同日同序时才起作用（放最后）
+                parts = new[] { y, mo, d, seq, line };
+                return true;
+            }
 
             string[] segments = s.Split('.');
             var parsed = new int[segments.Length];
