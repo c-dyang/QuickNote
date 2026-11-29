@@ -1,0 +1,67 @@
+<Page x:Class="QuickNote.Cs.Views.SettingsPages.RemoteSearchPage"
+      xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+      Title="远端搜索"
+      Background="Transparent"
+      FontFamily="Microsoft YaHei UI, Segoe UI"
+      UseLayoutRounding="True">
+    <!--
+        卡Z：远端搜索设置。
+        · 勾选列表由 AcceleratorRegistry.All 遍历生成（新增后端 = 注册一行，本页不改）；
+        · 默认全关：没有勾选就一次调用都不发；
+        · 「立即检测」是唯一会真发请求的入口 —— 不做任何自动探测 / 自动启用 / 自动禁用。
+    -->
+    <Page.Resources>
+        <Style TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
+        </Style>
+    </Page.Resources>
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Margin="24,20,24,28">
+
+            <Border Background="{DynamicResource ControlFillColorDefaultBrush}"
+                    BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
+                    BorderThickness="1" CornerRadius="6" Padding="16,2,16,2" Margin="0,0,0,14">
+                <StackPanel>
+                    <TextBlock Text="远端索引" FontSize="14" FontWeight="SemiBold" Margin="0,12,0,4" />
+                    <TextBlock FontSize="12" TextWrapping="Wrap" Margin="0,0,0,10"
+                               Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                               Text="WebDAV 目录索引始终启用：首次建表约数秒，之后搜索只查本地表（零网络）；TTL 到期后台重建，重建期间继续用旧表。索引按文件名（与本地检索同口径），不做全文。" />
+                </StackPanel>
+            </Border>
+
+            <Border Background="{DynamicResource ControlFillColorDefaultBrush}"
+                    BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
+                    BorderThickness="1" CornerRadius="6" Padding="16,2,16,2" Margin="0,0,0,14">
+                <StackPanel>
+                    <TextBlock Text="加速层" FontSize="14" FontWeight="SemiBold" Margin="0,12,0,4" />
+                    <TextBlock FontSize="12" TextWrapping="Wrap" Margin="0,0,0,10"
+                               Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                               Text="默认全关。勾选后只是「追加命中」：去重后排在主结果之后，失败/超时只少几条，不影响本地与索引结果。" />
+
+                    <TextBlock Text="DSM 管理地址" FontSize="12" Margin="0,4,0,6" />
+                    <TextBox x:Name="NasApiBaseBox" Height="30" VerticalContentAlignment="Center"
+                             LostFocus="OnNasApiBaseLostFocus" />
+                    <TextBlock FontSize="12" TextWrapping="Wrap" Margin="0,4,0,10"
+                               Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                               Text="填 DSM 的 Web 入口，例如 http://192.168.0.13:5000；不要填 WebDAV 地址（WebDAV 常用 5005/5006，DSM 用 5000/5001）。留空 = 该加速层不可用。" />
+
+                    <StackPanel x:Name="AcceleratorList" Margin="0,0,0,4" />
+
+                    <StackPanel Orientation="Horizontal" Margin="0,12,0,8">
+                        <TextBlock Text="检测关键词" VerticalAlignment="Center" Margin="0,0,8,0" FontSize="12" />
+                        <TextBox x:Name="ProbeKeyword" Width="160" Height="30" Text="a"
+                                 VerticalContentAlignment="Center" />
+                        <Button x:Name="DetectButton" Content="立即检测" Width="96" Height="30"
+                                Margin="8,0,0,0" Click="OnDetectClick" />
+                    </StackPanel>
+
+                    <TextBlock x:Name="DetectStatus" TextWrapping="Wrap" FontSize="12" Margin="0,0,0,12"
+                               Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                               Text="未检测。只有点「立即检测」才会真的调用一次。" />
+                </StackPanel>
+            </Border>
+
+        </StackPanel>
+    </ScrollViewer>
+</Page>

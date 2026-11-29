@@ -6,6 +6,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using FileStore;
 using QuickNote.Cs.Services;
 using Wpf.Ui.Controls;
 using Button = System.Windows.Controls.Button;
@@ -56,6 +57,22 @@ namespace QuickNote.Cs.Views
         private PanelEventItem _anchor;
 
         private string _status;
+
+        // ---------------- 卡AA：日记标记（只读） ----------------
+        // 数据来源只有一处：DailyNoteService.ListDaysAsync（= 列一遍 journal_dir 里的 <date>.md）。
+        // 绝不写 CalDAV、不写 bindings.json、不写任何远端状态 —— 这里只有一次目录列举。
+        private readonly HashSet<string> _diaryDays = new HashSet<string>(StringComparer.Ordinal);
+        private IFileStore _diaryStore;
+        private string _diaryDir = string.Empty;
+        private string _diaryBackend = MdJournalSource.BackendLocal;
+        private int _diaryGeneration;
+        private bool _diaryWired;
+
+        /// <summary>
+        /// 卡AA：日记目录/后端从哪来。主窗（<see cref="EditorWindow"/>）在构造时把「当前配置」接进来；
+        /// null = 没接线（不显示日记标记）。selftest 直接调 <see cref="ConfigureDiary"/> 覆盖。
+        /// </summary>
+        internal static Func<QuickNoteConfig> ConfigProvider { get; set; }
 
         /// <summary>
         /// 卡Y：当前开着几个模态框（编辑对话框 / 二次确认）。
@@ -173,6 +190,8 @@ namespace QuickNote.Cs.Views
             public Button Host;
             public TextBlock DayText;
             public Ellipse Dot;
+            /// <summary>卡AA：这一天有日记 md 的标记（与事件小点分开两个位置，语义不混）。</summary>
+            public Ellipse DiaryDot;
             public DateTime Date;
         }
 
@@ -193,9 +212,22 @@ namespace QuickNote.Cs.Views
                     Fill = (Brush)Application.Current.Resources["AccentTextFillColorPrimaryBrush"],
                     Visibility = Visibility.Collapsed
                 };
+                // 卡AA：日记标记用一个稍大的空心点，跟「有事件」的实心点区分开（视觉由用户验收）
+                var diaryDot = new Ellipse
+                {
+                    Width = 6,
+                    Height = 6,
+                    Margin = new Thickness(0, 1, 0, 0),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    Stroke = (Brush)Application.Current.Resources["AccentTextFillColorPrimaryBrush"],
+                    StrokeThickness = 1.4,
+                    Fill = Brushes.Transparent,
+                    Visibility = Visibility.Collapsed
+                };
                 var stack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
                 stack.Children.Add(day);
                 stack.Children.Add(dot);
+                stack.Children.Add(diaryDot);
 
                 var btn = new Button
                 {
@@ -210,7 +242,7 @@ namespace QuickNote.Cs.Views
                     VerticalContentAlignment = VerticalAlignment.Center,
                     Focusable = false
                 };
-                var cell = new DayCell { Host = btn, DayText = day, Dot = dot };
+                var cell = new DayCell { Host = btn, DayText = day, Dot = dot, DiaryDot = diaryDot };
                 btn.Tag = cell;
                 btn.Click += OnDayClick;
                 DayGrid.Children.Add(btn);
@@ -260,7 +292,132 @@ namespace QuickNote.Cs.Views
                     _data.Dots.TryGetValue(d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), out count);
                 }
                 cell.Dot.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
+
+                // 卡AA：日记标记 —— 本地看到 <date>.md 就在，纯展示（点击该日打开）
+                bool hasDiary = IsDiaryDay(d);
+                cell.DiaryDot.Visibility = hasDiary ? Visibility.Visible : Visibility.Collapsed;
+                cell.Host.ToolTip = hasDiary ? "这天有日记（点击打开）" : null;
             }
+        }
+
+        // ---------------- 卡AA：日记标记（只读，一天一个 md） ----------------
+
+        /// <summary>
+        /// 装配「日记在哪」。store/dir 与主窗「今日日记」按钮同源（<see cref="DailyNoteService.Resolve"/>），
+        /// 因此「按钮建出来的文件」和「面板上看到的标记」永远是同一份。
+        /// 显式配置过就锁住（selftest / 宿主注入），不再被静态 provider 覆盖。
+        /// </summary>
+        internal void ConfigureDiary(IFileStore store, string dir, string backend)
+        {
+            _diaryStore = store;
+            _diaryDir = MdJournalSource.NormalizeDir(dir);
+            _diaryBackend = string.IsNullOrWhiteSpace(backend) ? MdJournalSource.BackendLocal : backend;
+            _diaryWired = true;
+            _diaryGeneration++;
+            _diaryDays.Clear();
+        }
+
+        /// <summary>没显式配过就用主窗接进来的当前配置；没接线 / 没配目录 ⇒ 不显示标记。</summary>
+        private void EnsureDiaryWiring()
+        {
+            if (_diaryWired) return;
+            _diaryWired = true;                       // 只尝试一次（配置由主窗负责，面板不读盘）
+
+            Func<QuickNoteConfig> provider = ConfigProvider;
+            if (provider == null) return;
+
+            try
+            {
+                IFileStore store;
+                string dir, backend;
+                if (!DailyNoteService.Resolve(provider(), out store, out dir, out backend)) return;
+                _diaryStore = store;
+                _diaryDir = dir;
+                _diaryBackend = backend;
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("日历面板：日记标记接线失败（不显示标记）：" + ex.Message);
+            }
+        }
+
+        /// <summary>
+        /// 重扫一遍日记目录（一次 <c>ListAsync</c>，结果按日期缓存到 <see cref="_diaryDays"/>）。
+        /// 纯读：不建文件、不写 CalDAV、不写 bindings。
+        /// </summary>
+        internal async Task RefreshDiaryDaysAsync()
+        {
+            EnsureDiaryWiring();
+            if (_diaryStore == null || _diaryDir.Length == 0)
+            {
+                if (_diaryDays.Count > 0) { _diaryDays.Clear(); RenderMonth(); }
+                return;
+            }
+
+            int gen = _diaryGeneration;
+            HashSet<string> days;
+            try
+            {
+                days = await Task.Run(delegate
+                {
+                    return DailyNoteService.ListDaysAsync(_diaryStore, _diaryDir);
+                }).ConfigureAwait(true);
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("日历面板：日记目录列举失败（标记按「没有」处理）：" + ex.Message);
+                return;
+            }
+
+            if (gen != _diaryGeneration) return;     // 扫描期间换了配置：丢弃
+
+            _diaryDays.Clear();
+            foreach (string d in days) _diaryDays.Add(d);
+            RenderMonth();
+        }
+
+        /// <summary>这一天有没有日记 md（数据层判据，selftest 直接断言它）。</summary>
+        internal bool IsDiaryDay(DateTime day)
+        {
+            return _diaryDays.Contains(day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+        }
+
+        /// <summary>这一天格子上的日记标记是否真的可见（月历外的日子不在 42 格里 ⇒ false）。</summary>
+        internal bool DiaryDotVisible(DateTime day)
+        {
+            string want = day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            foreach (DayCell cell in _cells.Values)
+            {
+                if (cell.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) != want) continue;
+                return cell.DiaryDot != null && cell.DiaryDot.Visibility == Visibility.Visible;
+            }
+            return false;
+        }
+
+        /// <summary>点「有日记的那天」⇒ 打开当日 md（走宿主接好的 OpenMdRequested，不自己动文件）。</summary>
+        private void OpenDiary(DateTime day)
+        {
+            string rel = DailyNoteService.RelativePath(_diaryDir,
+                day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+
+            Action<string, string> open = OpenMdRequested;
+            if (open == null)
+            {
+                // 宿主没接 OpenMdRequested（事件源没装配起来时会这样）：退回「按文件名找」的兜底口
+                Action<string> byName = OpenByNameRequested;
+                if (byName != null)
+                {
+                    string name = rel.Substring(rel.LastIndexOf('/') + 1);
+                    Log.Warn("日历面板：OpenMdRequested 未接线，日记改按文件名兜底找 " + name);
+                    byName(name);
+                    return;
+                }
+                Log.Warn("日历面板：宿主未接线 OpenMdRequested，日记打不开 dir=" + _diaryDir);
+                return;
+            }
+
+            Log.Info("日历面板：打开日记 backend=" + _diaryBackend + " rel=" + rel);
+            open(_diaryBackend, rel);
         }
 
         private void RenderDay()
@@ -437,6 +594,8 @@ namespace QuickNote.Cs.Views
                 RenderMonth();
                 RenderDay();
                 SetLoadingUi(false);
+                // 卡AA：后端没配也照样显示「这天有日记」（日记与日历解耦，不依赖事件源）
+                var ignoredDiary = RefreshDiaryDaysAsync();
                 return Task.FromResult(false);
             }
 
@@ -459,6 +618,7 @@ namespace QuickNote.Cs.Views
             IPanelEventSource src = _source;
             int gen = _loadGeneration;
             var ignored = LoadCoreAsync(src, from, to, gen, tcs);
+            var ignoredDiaryLoad = RefreshDiaryDaysAsync();   // 卡AA：日记标记与事件并行扫（只读一次目录）
             return _loadTask;
         }
 
@@ -616,6 +776,9 @@ namespace QuickNote.Cs.Views
             }
             RenderMonth();
             RenderDay();
+
+            // 卡AA：这一天的格子带日记标记 ⇒ 点它就把当日 md 打开（标记即入口）
+            if (IsDiaryDay(_selected)) OpenDiary(_selected);
         }
 
         /// <summary>点条目：有 md 就开；没有就给提示（不弹窗打断）。</summary>

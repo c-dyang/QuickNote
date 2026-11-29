@@ -77,6 +77,18 @@
                                        TargetPageType="{x:Type pages:DiagPage}"
                                        NavigationCacheMode="Required" />
             </ui:NavigationView.MenuItems>
+            <!-- 卡Z：远端搜索（加速层）挂在 Footer，不改左侧 6 组的既有结构 -->
+            <ui:NavigationView.FooterMenuItems>
+                <ui:NavigationViewItem Content="远端搜索"
+                                       Icon="{ui:SymbolIcon Cloud24}"
+                                       TargetPageType="{x:Type pages:RemoteSearchPage}"
+                                       NavigationCacheMode="Required" />
+                <!-- 卡AB：配置备份/还原。同样挂 Footer —— 左侧 6 组是既有断言的判据（nav-items=6） -->
+                <ui:NavigationViewItem Content="备份与还原"
+                                       Icon="{ui:SymbolIcon Save24}"
+                                       TargetPageType="{x:Type pages:BackupPage}"
+                                       NavigationCacheMode="Required" />
+            </ui:NavigationView.FooterMenuItems>
         </ui:NavigationView>
 
         <!-- ==================== 底部按钮（不放进页面） ==================== -->

@@ -209,6 +209,10 @@ namespace QuickNote.Cs
             _openQueue = new OpenQueue();
             _openQueue.PathReceived += OpenPath;
 
+            // 卡AA：日历面板的「这天有日记」标记按这份配置找日记目录（面板自己不读配置文件）。
+            // 取函数而不是实例：设置窗保存后 _config 会被替换，面板下次扫目录自然跟上。
+            CalendarPanelView.ConfigProvider = delegate { return _config; };
+
             // 卡S §2.2：把文件拖进窗口就打开（py 版有、C# 版一直缺）。
             // 判定与入队全在静态方法里（selftest 直接调），事件只做转发。
             AllowDrop = true;
@@ -271,6 +275,17 @@ namespace QuickNote.Cs
                 foreach (TabDocument doc in EditorPane.Manager.Documents)
                 {
                     if (doc == null || doc.IsDraft || !doc.IsScratch) continue;
+                    if (doc.IsAutosaveRecovered) continue;   // 卡AC：它们归第四类，避免树里出现两条一样的
+                    list.Add(new ScratchTabItem(doc.BaseHeader, doc.Editor != null && doc.Editor.IsDirty));
+                }
+                return list;
+            };
+            // 卡AC §2.3：临时根第四类「上次会话未保存」（异常退出后从 autosave 快照恢复的标签）
+            FileTreePane.RecoveredSource = delegate
+            {
+                var list = new List<ScratchTabItem>();
+                foreach (TabDocument doc in EditorPane.Manager.RecoveredAutosaveTabs)
+                {
                     list.Add(new ScratchTabItem(doc.BaseHeader, doc.Editor != null && doc.Editor.IsDirty));
                 }
                 return list;
@@ -311,6 +326,11 @@ namespace QuickNote.Cs
 
             // B1/B2 的落盘根：与配置同目录（默认 <exe>\data），绝不能落到 local_root / WebDAV
             EditorPane.Manager.DataDir = _config.DataDir;
+
+            // 卡AC：正式文件的实时快照（只写本地 data\autosave）。
+            // 自检跑真实窗口时关掉 —— 否则会把测试标签的快照写进用户的 data\。
+            EditorPane.Manager.AutosaveEnabled = !SelfTestMode;
+            PruneAutosave(_config.TempTtlDays);
 
             // B3：TTL 清理必须在 FileTreePane.Configure 之前 —— Configure 拿的是清理后的 TempEntries
             PruneExpiredTempCache();
@@ -380,6 +400,8 @@ namespace QuickNote.Cs
             RestoreStartupContents();
             // 卡L D8-10：有效 temp_cache 条目也要建「灰色标签」（过期条目已在 TTL 清理里剔除）
             RestoreTempEntryTabs();
+            // 卡AC：这一轮已经开始 —— 打会话锁；正常退出时删掉它（残留 = 上次非正常退出）
+            BeginAutosaveSession();
             RefreshEmptyState();
             ApplyFontSize(_config.FontSize);
 
@@ -2132,9 +2154,64 @@ namespace QuickNote.Cs
                 Log.Info("EditorWindow：已恢复 " + restored + " 个未保存标签");
             }
 
+            // 卡AC §2.3：上次非正常退出（session.lock 还在）⇒ 把 dirty 快照恢复成「上次会话未保存」
+            int recovered = 0;
+            try
+            {
+                if (EditorPane.Manager.AutosaveEnabled) recovered = EditorPane.Manager.RecoverAutosaveAfterCrash();
+            }
+            catch (Exception ex) { Log.Warn("EditorWindow：自动快照恢复失败：" + ex.Message); }
+
+            if (recovered > 0)
+            {
+                SetStatus("已恢复 " + recovered + " 个上次会话未保存的文件");
+                Log.Info("EditorWindow：从自动快照恢复 " + recovered + " 个标签");
+                RefreshTempTree();
+            }
+
             // 2026-11-28（用户纠正）：py 版行为 = 开软件**固定显示草稿**。
             // 回收临时标签会把选中项挪走，这里收尾再选回草稿。
             EditorPane.Manager.SelectDraft();
+        }
+
+        /// <summary>
+        /// 卡AC：autosave 的 TTL / 总量清理（构造时、恢复之前跑，避免把过期快照恢复出来）。
+        /// 自检模式跳过 —— 不碰真实 <c>data\autosave</c>。
+        /// </summary>
+        private void PruneAutosave(int ttlDays)
+        {
+            if (SelfTestMode) return;
+
+            try
+            {
+                int removed = EditorPane.Manager.Autosave.Prune(ttlDays <= 0 ? 7 : ttlDays, DateTime.Now);
+                if (removed > 0)
+                {
+                    Log.Info("EditorWindow：自动快照清理 " + removed + " 条（TTL=" + ttlDays + " 天）");
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("EditorWindow：自动快照清理失败：" + ex.Message);
+            }
+        }
+
+        /// <summary>
+        /// 卡AC：写会话锁 —— 它在 ⇒ 下次启动认定「上次非正常退出」，据此恢复 dirty 快照。
+        /// 正常退出在 <see cref="FlushExitStateCore"/> 末尾删掉它。
+        /// </summary>
+        private void BeginAutosaveSession()
+        {
+            if (SelfTestMode) return;
+
+            try
+            {
+                if (EditorPane.Manager.AutosaveEnabled) EditorPane.Manager.Autosave.BeginSession();
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("EditorWindow：写 session.lock 失败：" + ex.Message);
+            }
         }
 
         /// <summary>
@@ -2315,6 +2392,7 @@ namespace QuickNote.Cs
         ///   ① 先问本地 / 远端（有则汇总一次；取消 ⇒ 立刻返回 false，**不落任何盘**）
         ///   ② 再静默落临时标签（__unsaved_*.md，不弹框）
         ///   ③ 最后落草稿（__scratch.md）
+        ///   ④ 卡AC：删 session.lock（正常退出的标记）
         /// </summary>
         private bool FlushExitStateCore(bool captureGeometry)
         {
@@ -2399,6 +2477,18 @@ namespace QuickNote.Cs
             {
                 Log.Info("EditorWindow：退出落盘（草稿=" + draft + " 未保存标签=" + unsaved + "）");
             }
+
+            // ---- ④ 卡AC：正常退出 ⇒ 删 session.lock ----
+            // 它还在 = 下次启动认为上次是崩溃，会把 dirty 快照恢复出来（正常退出不该出现这种情况）。
+            try
+            {
+                if (manager.AutosaveEnabled) manager.Autosave.EndSession();
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("EditorWindow：删 session.lock 失败：" + ex.Message);
+            }
+
             return true;
         }
 
@@ -3048,6 +3138,44 @@ namespace QuickNote.Cs
 
         private void OnPreviewClick(object sender, RoutedEventArgs e) { PreviewCurrentTab(); }
 
+        /// <summary>
+        /// 卡AA：工具栏「今日日记」。取今天 → 确保 <c>&lt;journal_dir&gt;/&lt;YYYY-MM-DD&gt;.md</c> 存在
+        /// （存在则原样复用，mtime 不变）→ 用主窗打开。幂等，可反复点。
+        /// </summary>
+        private async void OnTodayDiaryClick(object sender, RoutedEventArgs e)
+        {
+            try
+            {
+                await OpenTodayDiaryAsync(DateTime.Today).ConfigureAwait(true);
+            }
+            catch (Exception ex)
+            {
+                Log.Error("今日日记：打开失败 " + ex);
+                SetStatus("今日日记：打开失败（详见日志）");
+            }
+        }
+
+        /// <summary>
+        /// 卡AA：确保这一天的日记 md 存在并打开。未配置日记目录 ⇒ 返回 null（只提示，不落盘）。
+        /// selftest 也走这条路（换一份临时配置即可断言「建/复用」）。
+        /// </summary>
+        internal async Task<DailyNoteResult> OpenTodayDiaryAsync(DateTime day)
+        {
+            DailyNoteResult note = await DailyNoteService.EnsureForConfigAsync(_config, day).ConfigureAwait(true);
+            if (note == null)
+            {
+                SetStatus("今日日记：先在 设置 → 本地 → 日记目录 里填一个目录");
+                Log.Warn("今日日记：未配置（journal_dir 为空 / store 不可用），不写任何文件");
+                return null;
+            }
+
+            OpenStorePath(note.Store, note.Path);
+            SetStatus((note.Created ? "已新建日记：" : "已打开日记：") + note.Path);
+            Log.Info("今日日记：" + (note.Created ? "新建" : "复用") + " " + note.Path
+                     + " backend=" + note.Backend);
+            return note;
+        }
+
         /// <summary>卡H：「视图 → 置顶」——Ctrl+Shift+T 让位给速记窗后，置顶能力保留在这里。</summary>
         private void OnTopmostClick(object sender, RoutedEventArgs e) { ToggleTopmost(); }
 
@@ -3202,6 +3330,8 @@ namespace QuickNote.Cs
         public static readonly string[] ExtraFieldKeys =
         {
             "font_size", "panel_hotkey", "software_render", "theme",
+            // 2026-11-29：日记自己的模板（一天一页的骨架），与追加模板 template 语义不同，不共用配置键。
+            "diary_template",
             // 卡J（D1-07）：窗口几何。四个键都存在才按它恢复位置，缺一个就用 XAML 的居中默认。
             "window_x", "window_y", "window_w", "window_h",
             // 卡VW：search_hotkey 已退役（读得进、写得出、不再注册热键；只留兼容）。
@@ -3219,7 +3349,9 @@ namespace QuickNote.Cs
             // 卡Q：写进日历事件 DESCRIPTION 的绝对链接前缀（空 = 按 webdav.public_url → webdav.url → 外网常量推导）
             "calendar_link_base",
             // 卡R：预览引擎 / 预览主题 / 标签配色开关（字段实体在 Services\QuickNoteConfig.Preview.cs）
-            "preview_engine", "preview_theme", "tab_color_by_kind"
+            "preview_engine", "preview_theme", "tab_color_by_kind",
+            // 卡AB：配置备份/还原（一个嵌套节，与 webdav / caldav / temp_cache 同级）
+            "backup"
         };
 
         public string ConfigPath { get; private set; }
@@ -3285,6 +3417,11 @@ namespace QuickNote.Cs
         public AppendTarget AppendTarget { get; set; }
         /// <summary>追加模板（默认值与 py 版 DEFAULT_TEMPLATE 逐字一致）。</summary>
         public string Template { get; set; }
+        /// <summary>
+        /// 日记模板（<c>diary_template</c>）：一天一页的骨架，**与追加模板 <see cref="Template"/> 语义不同**，
+        /// 缺省 = <see cref="AppendService.DefaultDiaryTemplate"/>（日期标题 + 章节），不复用追加模板。
+        /// </summary>
+        public string DiaryTemplate { get; set; }
         /// <summary>摘录热键（默认 ctrl+alt+q）。</summary>
         public string Hotkey { get; set; }
         public string WakeHotkey { get; set; }
@@ -3358,15 +3495,14 @@ namespace QuickNote.Cs
         public string JournalSource { get; set; }
 
         /// <summary>
-        /// 卡P2：文件名口径。<c>event</c>（默认，= 卡P 现状）= <c>&lt;date&gt;-&lt;slug&gt;.md</c>；
-        /// <c>day</c> = <c>&lt;date&gt;.md</c>，当天所有条目写同一个文件、用 <c>---</c> 分隔。
-        /// 非法值在 <see cref="LoadFrom"/> 里回落 event 并 Warn。
+        /// 卡AA：<b>已废弃</b>。日记恒为一天一个 <c>&lt;date&gt;.md</c>，这个键不再影响任何行为，
+        /// 保留只为旧配置文件不报错（读到 <c>event</c> 时打一条 WARN）。默认值与写回值都是 <c>day</c>。
         /// </summary>
         public string JournalNaming { get; set; }
 
         /// <summary>
-        /// 卡P2：正文口径。<c>note</c>（默认，= 卡P 现状）= 内容写进 <c>## 备注</c> 节；
-        /// <c>body</c> = 直接作为标题下的正文，不建备注节。
+        /// 卡AA：<b>已废弃</b>。日记正文恒为「标题行 + config.template 渲染结果」，
+        /// 这个键不再影响任何行为，保留只为旧配置不报错。
         /// </summary>
         public string JournalBody { get; set; }
 
@@ -3400,6 +3536,16 @@ namespace QuickNote.Cs
         public string CalDavDefaultId { get; set; }
         /// <summary>卡T：日历层用的日历 id（caldav / local 生效；空 = 用事件源默认的 "journal"）。</summary>
         public string CalendarId { get; set; }
+
+        // ---- 卡AB：配置备份（backup 节；与 webdav / caldav / temp_cache 同级） ----
+        /// <summary>备份包在 WebDAV 根下的相对路径；空 = 只备份到本地。</summary>
+        public string BackupRemotePath { get; set; }
+        /// <summary>上次导出时间（ISO 文本，仅展示，不参与任何逻辑）。</summary>
+        public string BackupLastExport { get; set; }
+        /// <summary>导出备份是否包含凭据（true 时必须主口令加密，否则拒绝导出）。</summary>
+        public bool BackupIncludeSecrets { get; set; }
+        /// <summary>本地 backups 目录保留份数（1~50，默认 5）。</summary>
+        public int BackupKeepLocalCopies { get; set; }
 
         /// <summary>
         /// 卡N：仅 <c>calendar_backend=local</c> 时有意义 —— ICS 放哪。
@@ -3463,6 +3609,7 @@ namespace QuickNote.Cs
             WebDavRoot = string.Empty;
 
             Template = AppendService.DefaultTemplate;
+            DiaryTemplate = AppendService.DefaultDiaryTemplate;
             Hotkey = "ctrl+alt+q";
             WakeHotkey = "ctrl+alt+f1";
             PreviewHotkey = "ctrl+p";
@@ -3487,13 +3634,18 @@ namespace QuickNote.Cs
             Theme = "light";             // 默认与改造前完全一致：浅色
             JournalDir = string.Empty;   // 卡P：默认不启用（面板行为与今天完全一致）
             JournalSource = "md";        // 卡P：md 是本卡唯一实现；caldav 只预留
-            JournalNaming = "event";     // 卡P2：默认一事件一文件（= 卡P 现状，产物逐字节不变）
-            JournalBody = "note";        // 卡P2：默认写进「## 备注」节（= 卡P 现状）
+            JournalNaming = "day";       // 卡AA：日记恒为一天一文件（键保留只为旧配置不报错，不再影响行为）
+            JournalBody = "note";        // 卡AA：同上，已废弃（旧配置里可能还是 note / body）
             JournalBackend = "local";    // 卡P3：默认写本地（= 卡P/P2 现状，链接/落点一致）
             CalendarBackend = "none";    // 卡T：默认不接日历层（面板结果与卡P/P3 逐条一致）
             CalendarId = string.Empty;   // 卡T：空 = 用事件源默认日历 id
             CalendarLocation = "local";  // 卡N：本机日历库（有 CalDAV/WebDAV 时再切 webdav）
             CalendarDir = "calendar";    // 卡N：相对 store 根的日历目录
+            // 卡AB：备份默认只写本地、不含凭据、保留 5 份
+            BackupRemotePath = string.Empty;
+            BackupLastExport = string.Empty;
+            BackupIncludeSecrets = false;
+            BackupKeepLocalCopies = 5;
             TempCacheRaw = "{}";
 
             // 卡J：没用过就没几何（int.MinValue 是「未设置」哨兵，HasWindowGeometry 为 false）
@@ -3658,6 +3810,10 @@ namespace QuickNote.Cs
             string template = ReadString(json, "template");
             if (!string.IsNullOrWhiteSpace(template)) config.Template = template;
 
+            // 日记模板是独立键：老配置没有它 ⇒ 用缺省日记骨架（不复用追加模板）
+            string diaryTemplate = ReadString(json, "diary_template");
+            if (!string.IsNullOrWhiteSpace(diaryTemplate)) config.DiaryTemplate = diaryTemplate;
+
             string hotkey = ReadString(json, "hotkey");
             if (!string.IsNullOrWhiteSpace(hotkey)) config.Hotkey = hotkey;
 
@@ -3741,13 +3897,24 @@ namespace QuickNote.Cs
                 else Log.Warn("配置：journal_source 取值非法（" + journalSource + "），按 md 处理");
             }
 
-            // 卡P2：两个契约开关（缺键 = 默认值 = 卡P 现状；写坏了回落默认并 Warn）
+            // 卡AA：两个契约开关**已废弃**——日记恒为一天一文件、正文恒为「标题 + 模板」。
+            // 键仍照读（旧配置不报错），但只用于打一条 WARN，绝不改变行为。
             string journalNaming = ReadString(json, "journal_naming");
             if (!string.IsNullOrWhiteSpace(journalNaming))
             {
                 string jn = journalNaming.Trim().ToLowerInvariant();
-                if (jn == "event" || jn == "day") config.JournalNaming = jn;
-                else Log.Warn("配置：journal_naming 取值非法（" + journalNaming + "），按 event 处理");
+                if (jn == "event")
+                {
+                    config.JournalNaming = jn;
+                    Log.Warn("配置：journal_naming 已废弃（event），日记改为一天一文件（<date>.md），"
+                             + "该键不再影响行为；事件不再落盘");
+                }
+                else if (jn == "day") config.JournalNaming = jn;
+                else
+                {
+                    config.JournalNaming = "event";   // 旧口径的回落值（键已废弃，仅为旧断言/旧配置保持可读）
+                    Log.Warn("配置：journal_naming 取值非法（" + journalNaming + "），按 event 处理");
+                }
             }
 
             string journalBody = ReadString(json, "journal_body");
@@ -3806,7 +3973,25 @@ namespace QuickNote.Cs
                 else Log.Warn("配置：calendar_link_base 不是绝对 URL（缺 scheme），忽略");
             }
 
+            // 卡AB：配置备份/还原节（缺键 = 只备份本地 / 不含凭据 / 保留 5 份）
+            string backup = ExtractObject(json, "backup");
+            if (!string.IsNullOrEmpty(backup))
+            {
+                config.BackupRemotePath = NormalizeBackupRemotePath(ReadString(backup, "remote_path"));
+                config.BackupLastExport = (ReadString(backup, "last_export") ?? string.Empty).Trim();
+                config.BackupIncludeSecrets = ReadBool(backup, "include_secrets", config.BackupIncludeSecrets);
+                config.BackupKeepLocalCopies =
+                    Clamp(ReadInt(backup, "keep_local_copies", config.BackupKeepLocalCopies), 1, 50);
+            }
+
             return config;
+        }
+
+        /// <summary>卡AB：备份远端路径规范化（正斜杠、去首尾空白与斜杠）；空 = 只备份本地。</summary>
+        public static string NormalizeBackupRemotePath(string value)
+        {
+            string t = (value ?? string.Empty).Trim().Replace('\\', '/');
+            return t.Trim('/');
         }
 
         /// <summary>把配置写到 <see cref="ConfigPath"/>（UTF-8 无 BOM、缩进 2、\n 换行）。</summary>
@@ -4326,6 +4511,10 @@ namespace QuickNote.Cs
             CalendarDir = d.CalendarDir;
             CalendarLinkBase = d.CalendarLinkBase;
             WebDavPublicUrl = d.WebDavPublicUrl;
+            BackupRemotePath = d.BackupRemotePath;
+            BackupLastExport = d.BackupLastExport;
+            BackupIncludeSecrets = d.BackupIncludeSecrets;
+            BackupKeepLocalCopies = d.BackupKeepLocalCopies;
         }
 
         private string ToJson()
@@ -4386,6 +4575,7 @@ namespace QuickNote.Cs
               .Append(" },\n");
 
             Line(sb, 1, "template", JsonString(Template), true);
+            Line(sb, 1, "diary_template", JsonString(DiaryTemplate), true);
             Line(sb, 1, "hotkey", JsonString(Hotkey), true);
             Line(sb, 1, "wake_hotkey", JsonString(WakeHotkey), true);
             Line(sb, 1, "preview_hotkey", JsonString(PreviewHotkey), true);
@@ -4431,6 +4621,15 @@ namespace QuickNote.Cs
 
             // 卡R：预览引擎 / 预览主题 / 标签配色开关（实现见 QuickNoteConfig.Preview.cs）
             AppendCardR(sb);
+
+            // 卡AB：配置备份节（与 webdav / caldav 同级的嵌套对象）
+            sb.Append("  \"backup\": {\n");
+            Line(sb, 2, "remote_path", JsonString(NormalizeBackupRemotePath(BackupRemotePath)), true);
+            Line(sb, 2, "last_export", JsonString(BackupLastExport ?? string.Empty), true);
+            Line(sb, 2, "include_secrets", BoolText(BackupIncludeSecrets), true);
+            Line(sb, 2, "keep_local_copies",
+                Math.Max(1, Math.Min(50, BackupKeepLocalCopies)).ToString(System.Globalization.CultureInfo.InvariantCulture), false);
+            sb.Append("  },\n");
 
             string raw = string.IsNullOrWhiteSpace(TempCacheRaw) ? "{}" : TempCacheRaw.Trim();
             if (!raw.StartsWith("{", StringComparison.Ordinal)) raw = "{}";

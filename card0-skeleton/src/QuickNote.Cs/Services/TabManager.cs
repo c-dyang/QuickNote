@@ -115,6 +115,18 @@ namespace QuickNote.Cs.Services
         /// </summary>
         public bool IsTempEntry { get; internal set; }
 
+        /// <summary>
+        /// 卡AC：这是「上次会话未保存」恢复出来的标签（<c>data\autosave</c> 的快照）。
+        /// 恒为 <see cref="IsScratch"/>=true；<see cref="TabManager.RecoveredAutosaveTabs"/> 与临时树第四类都靠它。
+        /// </summary>
+        public bool IsAutosaveRecovered { get; internal set; }
+
+        /// <summary>
+        /// 卡AC：恢复出来的快照原来指向哪里（Ctrl+S 时用它问「覆盖原路径 / 另存为」）。
+        /// **绝不自动写回** —— 只有用户显式保存才用到它。
+        /// </summary>
+        public AutosaveEntry RecoverTarget { get; internal set; }
+
         public CodeEditor Editor { get; internal set; }
 
         public TabItem Item { get; internal set; }
@@ -187,6 +199,10 @@ namespace QuickNote.Cs.Services
         private bool _draftCalculation = true;
         private int _tempSeq;
         private DispatcherTimer _scratchTimer;
+        private DispatcherTimer _autosaveTimer;
+        private readonly List<TabDocument> _autosavePending = new List<TabDocument>();
+        private AutosaveStore _autosave;
+        private string _dataDir;
         private TabControl _host;
         private bool _tabColorByKind = true;   // 卡S：默认开（用户要「按标签类型区分底色」）
 
@@ -195,6 +211,8 @@ namespace QuickNote.Cs.Services
             DataDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "data");
             ScratchDebounceMs = 500;
             DraftAutoSave = true;
+            AutosaveEnabled = true;
+            AutosaveDebounceMs = 800;
         }
 
         /// <summary>
@@ -202,10 +220,30 @@ namespace QuickNote.Cs.Services
         /// 必须落在 data 下，**不能**写 local_root / WebDAV —— 否则会污染用户的笔记树。
         /// selftest 会把它指到临时目录。
         /// </summary>
-        public string DataDir { get; set; }
+        public string DataDir
+        {
+            get { return _dataDir; }
+            set
+            {
+                _dataDir = value;
+                _autosave = null;      // 目录换了 ⇒ 快照仓跟着换（自检会反复改）
+            }
+        }
 
         /// <summary>草稿落盘防抖时长（毫秒），默认 500（卡D 自定，规格书未写）。</summary>
         public int ScratchDebounceMs { get; set; }
+
+        /// <summary>卡AC：正式文件实时快照的防抖时长（毫秒），规格书 §2 定 800。</summary>
+        public int AutosaveDebounceMs { get; set; }
+
+        /// <summary>卡AC：false = 不写实时快照（自检跑真实窗口时用，避免污染用户的 data\autosave）。</summary>
+        public bool AutosaveEnabled { get; set; }
+
+        /// <summary>卡AC：正式文件的实时快照仓（唯一写入方；只落本地 data\autosave）。</summary>
+        public AutosaveStore Autosave
+        {
+            get { return _autosave ?? (_autosave = new AutosaveStore(DataDir)); }
+        }
 
         /// <summary>false = 不自动落草稿（只读场景 / 极少数排障用）。</summary>
         public bool DraftAutoSave { get; set; }
@@ -541,7 +579,14 @@ namespace QuickNote.Cs.Services
                 if (doc == null || doc.Editor == null) continue;
                 if (doc.IsDraft) continue;                                        // 草稿归 B1
                 if (!doc.Editor.IsDirty) continue;
-                if (doc.Store != null && !string.IsNullOrEmpty(doc.Path)) continue; // 有磁盘落点
+
+                if (doc.Store != null && !string.IsNullOrEmpty(doc.Path))
+                {
+                    // 卡AC §2.5：正式文件的实时快照是**唯一写入方** —— 这里不再写第二份内容，
+                    // 只把它「升格」成存档（同一个文件换个名字），保证临时树三类显示不变。
+                    if (PromoteSnapshotToArchive(doc, stamp)) written++;
+                    continue;
+                }
 
                 string text = doc.Editor.Text ?? string.Empty;
                 if (text.Trim().Length == 0) continue;
@@ -656,6 +701,7 @@ namespace QuickNote.Cs.Services
                 doc.Store.WriteTextAsync(doc.Path, doc.Editor.Text).GetAwaiter().GetResult();
                 doc.Editor.MarkSaved();
                 ApplyHeader(doc);
+                ClearAutosave(doc);            // 卡AC：退出前保存成功同样要清快照
                 Report("已保存：" + doc.BaseHeader);
                 Log.Info("TabManager：退出前已保存 " + doc.FullLocation);
                 return true;
@@ -867,6 +913,46 @@ namespace QuickNote.Cs.Services
             _scratchTimer.Start();
         }
 
+        /// <summary>
+        /// 卡AC §2.5：正常退出时把正式文件的 RealTime 快照**升格**成 <c>__unsaved_*</c> 存档。
+        ///
+        /// 只做改名（同一个文件换个名字），不再写第二份内容 —— 否则「实时快照 + 退出存档」
+        /// 两个写入方会让同一份内容在树里恢复出重影。
+        /// 防抖窗口内就退出的极端情况（快照还没生成）才补写一次，仍然只有一个写入方。
+        /// </summary>
+        private bool PromoteSnapshotToArchive(TabDocument doc, string stamp)
+        {
+            string text = doc.Editor.Text ?? string.Empty;
+            if (text.Trim().Length == 0) return false;
+
+            string hash = AutosaveStore.HashOf(doc.Store, doc.Path);
+            string snapshot = Autosave.SnapshotPath(hash);
+
+            try
+            {
+                Directory.CreateDirectory(DataDir);
+                string target = UniqueUnsavedPath(stamp, SafeFileName(doc.BaseHeader));
+
+                if (File.Exists(snapshot))
+                {
+                    File.Move(snapshot, target);
+                    Autosave.Remove(hash);          // 快照已经变成存档，索引条目跟着走
+                    Log.Info("TabManager：快照升格为存档 " + target);
+                }
+                else
+                {
+                    File.WriteAllText(target, text, new UTF8Encoding(false));
+                    Log.Info("TabManager：退出落盘（无快照，补写）" + target);
+                }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("TabManager：快照升格存档失败（" + doc.FullLocation + "）：" + ex.Message);
+                return false;
+            }
+        }
+
         private string UniqueUnsavedPath(string stamp, string name)
         {
             string path = Path.Combine(DataDir, UnsavedFilePrefix + stamp + "_" + name + ".md");
@@ -901,6 +987,196 @@ namespace QuickNote.Cs.Services
         {
             if (string.IsNullOrEmpty(text)) return string.Empty;
             return text.Replace("\r\n", "\n").Replace('\r', '\n');
+        }
+
+        // ---------------------------------------------------------------- 卡AC 正式文件实时快照
+
+        /// <summary>
+        /// 卡AC §2.1：正式文件（有后端、非草稿、非临时标签）文本变化后重新计时，
+        /// 防抖 <see cref="AutosaveDebounceMs"/> 毫秒把**当前全文**写进 <c>data\autosave</c>。
+        /// 草稿 / 临时标签不在这里 —— 它们各有自己的落盘路径（<c>__scratch.md</c> / <c>__unsaved_*</c>）。
+        /// </summary>
+        private void ScheduleAutosave(TabDocument doc)
+        {
+            if (!AutosaveEnabled) return;
+            if (!IsAutosaveCandidate(doc)) return;
+
+            try
+            {
+                if (_autosaveTimer == null)
+                {
+                    _autosaveTimer = new DispatcherTimer(DispatcherPriority.Background);
+                    _autosaveTimer.Tick += delegate
+                    {
+                        _autosaveTimer.Stop();
+                        FlushAutosaveNow();
+                    };
+                }
+
+                if (!_autosavePending.Contains(doc)) _autosavePending.Add(doc);
+                _autosaveTimer.Interval = TimeSpan.FromMilliseconds(Math.Max(100, AutosaveDebounceMs));
+                _autosaveTimer.Stop();   // 防抖：每次变化都重新计时
+                _autosaveTimer.Start();
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("TabManager：排自动快照失败：" + ex.Message);
+            }
+        }
+
+        /// <summary>这个标签该不该有实时快照（草稿 / 临时 / 无后端一律不写）。</summary>
+        private static bool IsAutosaveCandidate(TabDocument doc)
+        {
+            return doc != null && doc.Editor != null && doc.Store != null
+                   && !doc.IsScratch && !doc.IsDraft && !string.IsNullOrEmpty(doc.Path);
+        }
+
+        /// <summary>
+        /// 立刻把所有「脏的正式文件」写成快照（正常由防抖定时器调；自检直接调，不等 800 ms）。
+        /// 返回写成功的份数。
+        /// </summary>
+        public int FlushAutosaveNow()
+        {
+            if (!AutosaveEnabled) return 0;
+
+            var targets = new List<TabDocument>(_autosavePending);
+            _autosavePending.Clear();
+
+            // 定时器之外的入口（退出 / 自检）也要覆盖到所有脏的正式标签
+            foreach (TabDocument doc in Documents)
+            {
+                if (!IsAutosaveCandidate(doc)) continue;
+                if (!targets.Contains(doc)) targets.Add(doc);
+            }
+
+            int written = 0;
+            foreach (TabDocument doc in targets)
+            {
+                if (SnapshotDocument(doc)) written++;
+            }
+            return written;
+        }
+
+        /// <summary>给一个标签打快照。只有「脏」才写（已保存的内容没有恢复价值）。</summary>
+        private bool SnapshotDocument(TabDocument doc)
+        {
+            if (!IsAutosaveCandidate(doc)) return false;
+            if (!doc.Editor.IsDirty) return false;
+
+            try
+            {
+                var entry = new AutosaveEntry
+                {
+                    TabHash = AutosaveStore.HashOf(doc.Store, doc.Path),
+                    StoreKind = AutosaveStore.KindOf(doc.Store),
+                    Path = doc.FullLocation,
+                    BaseName = doc.BaseHeader,
+                    OrigMtimeTicks = AutosaveStore.OriginalMtimeTicks(doc.Store, doc.Path),
+                    SnapshotAt = DateTime.Now,
+                    Dirty = true,
+                    Caret = doc.Editor.Inner == null ? 0 : doc.Editor.Inner.CaretOffset
+                };
+
+                bool ok = Autosave.WriteSnapshot(entry, NormalizeNewlines(doc.Editor.Text));
+                if (ok) Log.Info("TabManager：自动快照已落盘 " + doc.FullLocation);
+                return ok;
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("TabManager：写自动快照失败（" + doc.FullLocation + "）：" + ex.Message);
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// 卡AC §2.2：**写盘成功之后**才清快照（保存成功 / 另存成功 / 正常关闭丢弃）。
+        /// 写失败一律不清 —— 清了就等于「远端没写成、本地也没了」。
+        /// </summary>
+        private void ClearAutosave(TabDocument doc)
+        {
+            if (doc == null || doc.Store == null) return;
+            try
+            {
+                _autosavePending.Remove(doc);
+                Autosave.Remove(AutosaveStore.HashOf(doc.Store, doc.Path));
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("TabManager：清自动快照失败（" + doc.FullLocation + "）：" + ex.Message);
+            }
+        }
+
+        /// <summary>卡AC：本次会话从快照恢复出来的标签（临时树第四类「上次会话未保存」用它）。</summary>
+        public IReadOnlyList<TabDocument> RecoveredAutosaveTabs
+        {
+            get { return Documents.Where(d => d != null && d.IsAutosaveRecovered).ToList(); }
+        }
+
+        /// <summary>
+        /// 卡AC §2.3：异常退出恢复。**只有 <c>session.lock</c> 还在**才做（正常退出会删锁）。
+        ///
+        /// 每条仍 dirty 的快照 → 一个临时标签（IsScratch=true，标题带「恢复·未保存」），
+        /// 内容视为已落盘（脏标记只对本次会话的改动负责），快照随即「消费」掉（删文件 + 删条目），
+        /// 保证同一次崩溃不会每次启动都恢复一遍。
+        ///
+        /// ⚠ 绝不自动写回原文件 —— 用户按 Ctrl+S 时才问他「覆盖原路径 / 另存为」。
+        /// </summary>
+        public int RecoverAutosaveAfterCrash()
+        {
+            if (!Autosave.HasSessionLock) return 0;
+
+            List<AutosaveEntry> dirty;
+            try { dirty = Autosave.LoadDirty(); }
+            catch (Exception ex)
+            {
+                Log.Warn("TabManager：读自动快照索引失败（跳过恢复）：" + ex.Message);
+                return 0;
+            }
+
+            int restored = 0;
+            foreach (AutosaveEntry entry in dirty)
+            {
+                string snapshotPath = Autosave.SnapshotPath(entry.TabHash);
+                string text;
+                try
+                {
+                    if (!File.Exists(snapshotPath))
+                    {
+                        Log.Warn("TabManager：快照文件不在了，丢掉索引条目 " + snapshotPath);
+                        Autosave.Remove(entry.TabHash);
+                        continue;
+                    }
+                    text = File.ReadAllText(snapshotPath, Encoding.UTF8);
+                }
+                catch (Exception ex)
+                {
+                    Log.Warn("TabManager：读自动快照失败 " + snapshotPath + "：" + ex.Message);
+                    continue;
+                }
+
+                if (text.Trim().Length == 0)
+                {
+                    Autosave.Remove(entry.TabHash);
+                    continue;
+                }
+
+                string name = string.IsNullOrWhiteSpace(entry.BaseName) ? "未命名" : entry.BaseName;
+                _tempSeq++;
+                var doc = CreateDocument(null, null, name + " (恢复·未保存)", text, true, false);
+                doc.IsAutosaveRecovered = true;
+                doc.RecoverTarget = entry;
+                // 刻意**不** MarkSaved：快照已被消费，磁盘上没有第二份了，
+                // 标签保持「脏」才能再走一次正常退出的存档，不然用户不按 Ctrl+S 就真丢了。
+                ApplyHeader(doc);
+
+                Autosave.Remove(entry.TabHash);   // 消费掉，避免下次启动再来一遍
+                restored++;
+                Log.Info("TabManager：已从自动快照恢复 " + name + "（" + entry.StoreKind + " " + entry.Path + "）");
+            }
+
+            Autosave.EndSession();   // 这一轮的锁到此为止；宿主紧接着会写新的
+            if (restored > 0) Report("已恢复 " + restored + " 个上次会话未保存的文件");
+            return restored;
         }
 
         /// <summary>按「后端 + 相对路径」找已打开的标签（后端以 Root 标识）。</summary>
@@ -938,13 +1214,14 @@ namespace QuickNote.Cs.Services
                 return false;
             }
 
-            if (doc.IsScratch) return SaveScratchAs(doc);
+            if (doc.IsScratch) return SaveScratchOrRecovered(doc);
 
             try
             {
                 await doc.Store.WriteTextAsync(doc.Path, doc.Editor.Text).ConfigureAwait(true);
                 doc.Editor.MarkSaved();
                 ApplyHeader(doc);
+                ClearAutosave(doc);            // 卡AC §2.2：写盘成功之后才清快照
                 Report("已保存：" + doc.BaseHeader);
                 Log.Info("TabManager：已保存 " + doc.FullLocation);
                 return true;
@@ -1043,6 +1320,7 @@ namespace QuickNote.Cs.Services
             }
 
             _items.Remove(doc.Item);
+            ClearAutosave(doc);      // 卡AC：标签关掉了，快照跟着走（否则下次崩溃会把它恢复成幽灵标签）
             Log.Info("TabManager：已关闭标签 " + doc.BaseHeader);
             return true;
         }
@@ -1169,6 +1447,13 @@ namespace QuickNote.Cs.Services
                 editor.Inner.TextChanged += delegate { ScheduleDraftSave(); };
             }
 
+            // 卡AC：正式文件（有后端、非草稿、非临时）的每次变化都重新计时（800ms 后写快照）。
+            // 同样订阅在 editor.Text 赋值之后 —— 打开文件本身不该产生一份快照。
+            if (!scratch && !draft && store != null)
+            {
+                editor.Inner.TextChanged += delegate { ScheduleAutosave(doc); };
+            }
+
             _items.Add(item);
             Select(doc);
             Log.Info("TabManager：新建标签 " + header + "（" + doc.FullLocation + "）");
@@ -1209,6 +1494,78 @@ namespace QuickNote.Cs.Services
             var item = new MenuItem { Header = header };
             item.Click += delegate { action(); };
             return item;
+        }
+
+        /// <summary>
+        /// 卡AC §2.4：临时标签的 Ctrl+S。
+        ///
+        /// · 普通临时标签 ⇒ 老行为（另存为）；
+        /// · 「上次会话未保存」恢复出来的标签 ⇒ **先问**「覆盖原路径 / 另存为」。
+        ///   只有本地后端才给「覆盖」这一项（远端要用户显式保存，这一轮不新增远端写路径）；
+        ///   取消 = 什么都不做。
+        /// </summary>
+        private bool SaveScratchOrRecovered(TabDocument doc)
+        {
+            AutosaveEntry target = doc == null ? null : doc.RecoverTarget;
+            if (target == null) return SaveScratchAs(doc);
+
+            bool local = string.Equals(target.StoreKind, "local", StringComparison.OrdinalIgnoreCase)
+                         && !string.IsNullOrEmpty(target.Path);
+
+            if (local)
+            {
+                string message = "「" + doc.BaseHeader + "」是上次会话未保存的版本。\n\n"
+                                 + "原路径：" + target.Path + "\n\n"
+                                 + "是 = 覆盖原路径\n否 = 另存为\n取消 = 不保存";
+                MessageBoxResult answer = Confirm(message);
+
+                if (answer == MessageBoxResult.Cancel) return false;
+                if (answer == MessageBoxResult.Yes) return OverwriteRecovered(doc, target);
+            }
+
+            return SaveScratchAs(doc);
+        }
+
+        /// <summary>
+        /// 卡AC §2.4：把恢复出来的内容**用户显式确认后**写回原路径（仅本地）。
+        /// 写成之后这个标签就退化成普通文件标签（有 Store / 有相对路径 / 不再是临时）。
+        /// </summary>
+        private bool OverwriteRecovered(TabDocument doc, AutosaveEntry target)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(target.Path) || !Path.IsPathRooted(target.Path))
+                {
+                    Report("恢复内容的原后端不在本机，请用「另存为」");
+                    return SaveScratchAs(doc);
+                }
+
+                string dir = Path.GetDirectoryName(target.Path);
+                string name = Path.GetFileName(target.Path);
+                var store = new FileStoreFactory().CreateLocal(dir);
+
+                store.WriteTextAsync(name, doc.Editor.Text).GetAwaiter().GetResult();
+
+                doc.Store = store;
+                doc.Path = name;
+                doc.IsScratch = false;
+                doc.IsAutosaveRecovered = false;
+                doc.RecoverTarget = null;
+                doc.BaseHeader = name;
+                doc.Editor.MarkSaved();
+                ApplyHeader(doc);
+                ClearAutosave(doc);
+                Report("已覆盖原路径：" + target.Path);
+                Log.Info("TabManager：恢复内容已写回原路径 " + target.Path);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Log.Error("TabManager：恢复内容写回原路径失败：" + ex);
+                Report("写回失败：" + ex.Message);
+                Warn("写回失败：\n" + target.Path + "\n\n" + ex.Message);
+                return false;
+            }
         }
 
         private bool SaveScratchAs(TabDocument doc)
@@ -1256,6 +1613,8 @@ namespace QuickNote.Cs.Services
                 doc.Store = store;
                 doc.Path = name;
                 doc.IsScratch = false;
+                doc.IsAutosaveRecovered = false;
+                doc.RecoverTarget = null;
                 doc.BaseHeader = name;
                 doc.Editor.MarkSaved();
                 ApplyHeader(doc);

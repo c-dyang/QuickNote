@@ -2,12 +2,14 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Net;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using CalDavService;
 using QuickNote.Cs.Services;
+using QuickNote.Cs.Services.Accelerators;
 using QuickNote.Cs.Views;
 using QuickNote.Cs.Views.SettingsPages;
 using WpfApplication = System.Windows.Application;
@@ -414,8 +416,8 @@ namespace QuickNote.Cs
             if (batchV) total = 130;    // 121 + BATCH_V 的 9 条卡K2 断言（悬浮窗编辑并写回）
             if (batchW) total = 141;    // 130 + BATCH_W 的 11 条卡L 断言（剩余行为缺口）
             if (batchX) total = 144;    // 141 + BATCH_X 的 3 条卡R0 断言（版本锚 / 更新比较 / getsel 解析）
-            if (batchY) total = 163;    // 144 + BATCH_Y 的 19 条（卡P 7 + 卡P2 6 + 卡P3 6 后端/链接/远端读写）
-            if (batchZ) total = 229;    // 223（216-3+7+3）+ 6（卡Y：懒加载 / 热键合并 / 编辑 / 删除 / 失败 / 多选删除）
+            if (batchY) total = 158;    // 144 + BATCH_Y 的 14 条（保留 8 条 + 卡AA 日记 6 条；另 11 条写侧断言随写侧退役）
+            if (batchZ) total = 250;    // 248（卡AB/AC 基线）+ 2026-11-29 的 2 条（nas_api_base / diary_template）
 
             try
             {
@@ -720,13 +722,14 @@ namespace QuickNote.Cs
                     if (batchXOk != 3) return FailUi(passed, total);
                 }
 
-                // ---- 145~163. 批Y：卡P 面板后端 + md 日志（145~151）+ 卡P2 两个契约开关（152~157）
-                //              + 卡P3 落盘后端 / 真实链接 / 远端读写（158~163）----
+                // ---- 145~152 + 200~205. 批Y：面板后端 / md 读侧 / 日记（卡AA）
+                //      卡AA 删掉了「事件 → md 落盘」整条写侧，原来 147~149 / 153~156 / 159~160 / 162~163
+                //      共 11 条断言随之退役（详见 VERIFY-diary.txt），保留 8 条 + 新增日记 6 条 = 14 ----
                 if (batchY || batchZ)
                 {
                     int batchYOk = await RunBatchYStepsAsync().ConfigureAwait(true);
                     passed += batchYOk;
-                    if (batchYOk != 19) return FailUi(passed, total);
+                    if (batchYOk != 14) return FailUi(passed, total);
                 }
 
                 // ---- 164~186. 批Z：卡T 日历层接线 / md↔条目绑定 / 窄回写 / 降级（13 条）
@@ -734,9 +737,9 @@ namespace QuickNote.Cs
                 //              + 卡P-bindings 日期级绑定表 / 三个端点 / 不回落（7 条）----
                 if (batchZ)
                 {
-                    int batchZOk = await RunBatchZStepsAsync().ConfigureAwait(true);
+                    int batchZOk = await RunBatchZStepsAsync(window).ConfigureAwait(true);
                     passed += batchZOk;
-                    if (batchZOk != 39) return FailUi(passed, total);   // 卡Y 之后 +6：懒加载 / 热键合并 / 编辑 / 删除 / 失败 / 多选删除
+                    if (batchZOk != 65) return FailUi(passed, total);   // 卡Z 之后 +13；卡AB 再 +5；卡AC 再 +6（实时快照）；2026-11-29 再 +2
                 }
 
                 // ---- 卡R：WebView2 预览宿主（懒加载 / 关闭回收 / 主题）+ 设置页行模型（6 条）----
@@ -770,6 +773,10 @@ namespace QuickNote.Cs
                     passed += cardVwOk;
                     if (cardVwOk != 7) return FailUi(passed, total);
                 }
+
+                // ---- 卡Z：远端文件名索引 + 可插拔加速层（13 条：索引 4 / 加速层 5 / 群晖适配 4）----
+                //       已计入 RunBatchZStepsAsync 的分母（52 = 39 + 13）
+                //       卡AC 的 6 条实时快照断言同样计在里面（63 = 57 + 6）
 
                 Say("SELFTEST PASS " + passed + "/" + total);
                 return 0;
@@ -1112,6 +1119,370 @@ namespace QuickNote.Cs
             }
 
             return ok;
+        }
+
+        /// <summary>
+        /// 卡AC：正式文件的实时临时快照，6 条（全部代码级判据；不出真框、不碰真实 data\）。
+        ///
+        ///   autosave-snapshot-written        改字 + 等 ≥1s ⇒ 快照文件存在，内容 = 编辑器文本（CRLF→LF）
+        ///   autosave-cleared-on-save-success SaveAsync 成功 ⇒ 快照与 index 条目都消失
+        ///   autosave-kept-on-save-fail       fake store 写失败 ⇒ 快照仍在、条目仍在、状态栏有失败记录
+        ///   autosave-crash-restore           伪造 session.lock + dirty 快照 ⇒ 恢复成 IsScratch 标签 + 树第四类
+        ///   autosave-no-remote-write         从改字到崩溃恢复，WebDAV 写调用次数 = 0
+        ///   autosave-limit-and-ttl           超 4 MB 不缓存；超 TTL 的残留快照被清理
+        /// </summary>
+        private static async Task<int> RunCardACStepsAsync(EditorWindow window)
+        {
+            int ok = 0;
+            string tempRoot = Path.Combine(Path.GetTempPath(), "qn-ac-" + Guid.NewGuid().ToString("N"));
+
+            try
+            {
+                Directory.CreateDirectory(tempRoot);
+
+                // ---- AC-1. autosave-snapshot-written：防抖落盘 + 内容/换行口径 ----
+                bool snapOk = false;
+                try
+                {
+                    string dir = Path.Combine(tempRoot, "snap");
+                    Directory.CreateDirectory(dir);
+                    var mgr = new TabManager { DataDir = dir, Host = new System.Windows.Controls.TabControl() };
+                    var store = new AutosaveProbeStore(dir);
+                    store.Seed("会议记录.md", "原内容\n");
+
+                    TabDocument doc = await mgr.OpenAsync(store, "会议记录.md").ConfigureAwait(true);
+                    doc.Editor.Inner.Document.Insert(0, "第一行\r\n中文内容\r\n");
+
+                    await Task.Delay(1400).ConfigureAwait(true);   // 防抖 800ms，留足余量
+
+                    string snap = mgr.Autosave.SnapshotPath(AutosaveStore.HashOf(store, "会议记录.md"));
+                    bool exists = File.Exists(snap);
+                    string text = exists ? File.ReadAllText(snap) : string.Empty;
+                    string expected = doc.Editor.Text.Replace("\r\n", "\n").Replace('\r', '\n');
+
+                    bool noBom = false;
+                    if (exists)
+                    {
+                        byte[] head = File.ReadAllBytes(snap);
+                        noBom = !(head.Length >= 3 && head[0] == 0xEF && head[1] == 0xBB && head[2] == 0xBF);
+                    }
+
+                    snapOk = exists && noBom
+                             && string.Equals(text, expected, StringComparison.Ordinal)
+                             && text.IndexOf("中文内容", StringComparison.Ordinal) >= 0
+                             && text.IndexOf('\r') < 0;
+
+                    Say("UI autosave-snapshot-written ok=" + Bool(snapOk) + " exists=" + Bool(exists)
+                        + " bom=" + Bool(!noBom) + " len=" + text.Length + " crlf_left=" + (text.IndexOf('\r') >= 0));
+                    if (!snapOk) Log.Error("autosave-snapshot-written 实际: exists=" + exists + " len=" + text.Length
+                                           + " expected=" + expected.Length);
+                }
+                catch (Exception ex) { Log.Error("autosave-snapshot-written 异常：" + ex); }
+                if (!snapOk) return ok;
+                ok++;
+
+                // ---- AC-2. autosave-cleared-on-save-success：写盘成功之后才清 ----
+                bool clearOk = false;
+                try
+                {
+                    string dir = Path.Combine(tempRoot, "clear");
+                    Directory.CreateDirectory(dir);
+                    var mgr = new TabManager { DataDir = dir, Host = new System.Windows.Controls.TabControl() };
+                    var store = new AutosaveProbeStore(dir);
+                    store.Seed("会议记录.md", "原内容\n");
+
+                    TabDocument doc = await mgr.OpenAsync(store, "会议记录.md").ConfigureAwait(true);
+                    doc.Editor.Inner.Document.Insert(0, "要保存的改动\n");
+                    await Task.Delay(1300).ConfigureAwait(true);
+
+                    string hash = AutosaveStore.HashOf(store, "会议记录.md");
+                    string snap = mgr.Autosave.SnapshotPath(hash);
+                    bool before = File.Exists(snap) && mgr.Autosave.Find(hash) != null;
+
+                    bool saved = await mgr.SaveAsync(doc, true).ConfigureAwait(true);
+
+                    bool after = !File.Exists(snap) && mgr.Autosave.Find(hash) == null;
+                    clearOk = before && saved && after;
+
+                    Say("UI autosave-cleared-on-save-success ok=" + Bool(clearOk) + " before=" + Bool(before)
+                        + " saved=" + Bool(saved) + " cleared=" + Bool(after));
+                }
+                catch (Exception ex) { Log.Error("autosave-cleared-on-save-success 异常：" + ex); }
+                if (!clearOk) return ok;
+                ok++;
+
+                // ---- AC-3. autosave-kept-on-save-fail：写失败一律不清 ----
+                bool keptOk = false;
+                try
+                {
+                    string dir = Path.Combine(tempRoot, "keep");
+                    Directory.CreateDirectory(dir);
+                    var mgr = new TabManager { DataDir = dir, Host = new System.Windows.Controls.TabControl() };
+                    var statuses = new List<string>();
+                    mgr.StatusSink = delegate(string s) { statuses.Add(s ?? string.Empty); };
+
+                    var store = new AutosaveProbeStore(dir) { FailWrites = true };
+                    store.Seed("会议记录.md", "原内容\n");
+
+                    TabDocument doc = await mgr.OpenAsync(store, "会议记录.md").ConfigureAwait(true);
+                    doc.Editor.Inner.Document.Insert(0, "写不出去的改动\n");
+                    await Task.Delay(1300).ConfigureAwait(true);
+
+                    string hash = AutosaveStore.HashOf(store, "会议记录.md");
+                    string snap = mgr.Autosave.SnapshotPath(hash);
+                    bool before = File.Exists(snap) && mgr.Autosave.Find(hash) != null;
+
+                    bool saved = await mgr.SaveAsync(doc, true).ConfigureAwait(true);
+
+                    bool failedLogged = false;
+                    foreach (string s in statuses)
+                    {
+                        if (s.IndexOf("保存失败", StringComparison.Ordinal) >= 0) { failedLogged = true; break; }
+                    }
+
+                    keptOk = before && !saved && File.Exists(snap) && mgr.Autosave.Find(hash) != null
+                             && !string.IsNullOrEmpty(mgr.LastSaveError) && failedLogged;
+
+                    Say("UI autosave-kept-on-save-fail ok=" + Bool(keptOk) + " kept=" + Bool(File.Exists(snap))
+                        + " saved=" + Bool(saved) + " status=" + Bool(failedLogged)
+                        + " err=" + (string.IsNullOrEmpty(mgr.LastSaveError) ? "-" : "set"));
+                }
+                catch (Exception ex) { Log.Error("autosave-kept-on-save-fail 异常：" + ex); }
+                if (!keptOk) return ok;
+                ok++;
+
+                // ---- AC-4. autosave-crash-restore：锁还在 ⇒ 恢复成临时标签 + 树第四类 ----
+                bool crashOk = false;
+                try
+                {
+                    string dir = Path.Combine(tempRoot, "crash");
+                    Directory.CreateDirectory(dir);
+                    var store = new AutosaveProbeStore(dir);
+                    string full = Path.Combine(dir, "会议记录.md");
+
+                    var writer = new AutosaveStore(dir);
+                    var entry = new AutosaveEntry
+                    {
+                        TabHash = AutosaveStore.HashOf(store, "会议记录.md"),
+                        StoreKind = "local",
+                        Path = full,
+                        BaseName = "会议记录.md",
+                        SnapshotAt = DateTime.Now,
+                        Dirty = true,
+                        Caret = 3
+                    };
+                    writer.WriteSnapshot(entry, "崩溃前写了三百字\n");
+                    File.WriteAllText(writer.LockPath, "pid=0\ntime=2026-11-29 21:00:00\n", new UTF8Encoding(false));
+
+                    var mgr = new TabManager { DataDir = dir, Host = new System.Windows.Controls.TabControl() };
+                    int n = mgr.RecoverAutosaveAfterCrash();
+
+                    var docs = mgr.Documents;
+                    bool tabOk = n == 1 && docs.Count == 1
+                                 && docs[0].IsScratch && !docs[0].IsDraft && docs[0].IsAutosaveRecovered
+                                 && docs[0].BaseHeader.IndexOf("恢复·未保存", StringComparison.Ordinal) >= 0
+                                 && string.Equals(docs[0].Editor.Text.Replace("\r\n", "\n"), "崩溃前写了三百字\n", StringComparison.Ordinal)
+                                 && !mgr.Autosave.HasSessionLock;
+                    bool noAutoWriteBack = store.WriteCount == 0;
+
+                    int treeNodes = 0;
+                    var pane = window.FileTreePane;
+                    var savedSource = pane.RecoveredSource;
+                    pane.RecoveredSource = delegate
+                    {
+                        var list = new List<ScratchTabItem>();
+                        foreach (TabDocument d in mgr.RecoveredAutosaveTabs) list.Add(new ScratchTabItem(d.BaseHeader, false));
+                        return list;
+                    };
+                    try
+                    {
+                        pane.RebuildTempRoot();
+                        if (pane.TempRoot != null && pane.TempRoot.Item != null)
+                        {
+                            foreach (object raw in pane.TempRoot.Item.Items)
+                            {
+                                var item = raw as System.Windows.Controls.TreeViewItem;
+                                var node = item == null ? null : item.Tag as FileTreeNode;
+                                if (node != null && node.IsRecoveredTab) treeNodes++;
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        pane.RecoveredSource = savedSource;
+                        pane.RebuildTempRoot();
+                    }
+
+                    crashOk = tabOk && noAutoWriteBack && treeNodes == 1;
+                    Say("UI autosave-crash-restore ok=" + Bool(crashOk) + " tabs=" + docs.Count + " n=" + n
+                        + " tree=" + treeNodes + " autoWrite=" + store.WriteCount);
+                }
+                catch (Exception ex) { Log.Error("autosave-crash-restore 异常：" + ex); }
+                if (!crashOk) return ok;
+                ok++;
+
+                // ---- AC-5. autosave-no-remote-write：全程 WebDAV 写次数 = 0 ----
+                bool noRemoteOk = false;
+                try
+                {
+                    string dir = Path.Combine(tempRoot, "remote");
+                    Directory.CreateDirectory(dir);
+
+                    var remote = new AutosaveProbeStore("https://dav.example.invalid/notes");
+                    remote.Seed("会议记录.md", "远端原文\n");
+
+                    var mgr = new TabManager { DataDir = dir, Host = new System.Windows.Controls.TabControl() };
+                    TabDocument doc = await mgr.OpenAsync(remote, "会议记录.md").ConfigureAwait(true);
+                    doc.Editor.Inner.Document.Insert(0, "只在本地改\n");
+                    await Task.Delay(1300).ConfigureAwait(true);
+
+                    string snap = mgr.Autosave.SnapshotPath(AutosaveStore.HashOf(remote, "会议记录.md"));
+                    bool snapWritten = File.Exists(snap);
+
+                    File.WriteAllText(mgr.Autosave.LockPath, "pid=0\n", new UTF8Encoding(false));
+                    var next = new TabManager { DataDir = dir, Host = new System.Windows.Controls.TabControl() };
+                    int n = next.RecoverAutosaveAfterCrash();
+
+                    noRemoteOk = remote.WriteCount == 0 && snapWritten && n == 1 && next.Documents.Count == 1;
+                    Say("UI autosave-no-remote-write ok=" + Bool(noRemoteOk) + " davWrites=" + remote.WriteCount
+                        + " snap=" + Bool(snapWritten) + " restored=" + n);
+                }
+                catch (Exception ex) { Log.Error("autosave-no-remote-write 异常：" + ex); }
+                if (!noRemoteOk) return ok;
+                ok++;
+
+                // ---- AC-6. autosave-limit-and-ttl：>4 MB 不缓存 + 超 TTL 清理 ----
+                bool limitOk = false;
+                try
+                {
+                    string dir = Path.Combine(tempRoot, "limit");
+                    Directory.CreateDirectory(dir);
+                    string root = Path.Combine(dir, "root");
+                    Directory.CreateDirectory(root);
+
+                    var mgr = new TabManager { DataDir = dir, Host = new System.Windows.Controls.TabControl() };
+                    var store = new AutosaveProbeStore(root);
+                    store.Seed("big.md", "x");
+                    TabDocument big = await mgr.OpenAsync(store, "big.md").ConfigureAwait(true);
+
+                    string huge = new string('a', (int)AutosaveStore.MaxFileBytes + 4096);
+                    big.Editor.Inner.Document.Insert(0, huge);
+
+                    int written = mgr.FlushAutosaveNow();
+                    string bigHash = AutosaveStore.HashOf(store, "big.md");
+                    bool bigSkipped = written == 0 && !File.Exists(mgr.Autosave.SnapshotPath(bigHash))
+                                      && mgr.Autosave.Find(bigHash) == null;
+
+                    var stale = new AutosaveEntry
+                    {
+                        TabHash = "stale00000000ac",
+                        StoreKind = "local",
+                        Path = Path.Combine(root, "old.md"),
+                        BaseName = "old.md",
+                        SnapshotAt = DateTime.Now.AddDays(-10),
+                        Dirty = true
+                    };
+                    var fresh = new AutosaveEntry
+                    {
+                        TabHash = "fresh00000000ac",
+                        StoreKind = "local",
+                        Path = Path.Combine(root, "new.md"),
+                        BaseName = "new.md",
+                        SnapshotAt = DateTime.Now,
+                        Dirty = true
+                    };
+                    mgr.Autosave.WriteSnapshot(stale, "十天前的快照\n");
+                    mgr.Autosave.WriteSnapshot(fresh, "今天的快照\n");
+
+                    int pruned = mgr.Autosave.Prune(7, DateTime.Now);
+                    bool ttlOk = pruned >= 1
+                                 && !File.Exists(mgr.Autosave.SnapshotPath("stale00000000ac"))
+                                 && File.Exists(mgr.Autosave.SnapshotPath("fresh00000000ac"));
+
+                    limitOk = bigSkipped && ttlOk;
+                    Say("UI autosave-limit-and-ttl ok=" + Bool(limitOk) + " big_skipped=" + Bool(bigSkipped)
+                        + " written=" + written + " pruned=" + pruned + " ttl=" + Bool(ttlOk));
+                }
+                catch (Exception ex) { Log.Error("autosave-limit-and-ttl 异常：" + ex); }
+                if (!limitOk) return ok;
+                ok++;
+            }
+            catch (Exception ex)
+            {
+                Log.Error("卡AC 段异常：" + ex);
+            }
+            finally
+            {
+                try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true); }
+                catch (Exception ex) { Log.Warn("卡AC selftest：清理临时目录失败：" + ex.Message); }
+            }
+
+            return ok;
+        }
+
+        /// <summary>
+        /// 卡AC：可计数的假后端。Root 是绝对路径 ⇒ 视为 local；否则（https://…）⇒ dav。
+        /// 只实现快照流程用到的读/写，其余方法直接抛（用到就是测试写错了）。
+        /// </summary>
+        private sealed class AutosaveProbeStore : FileStore.IFileStore
+        {
+            private readonly Dictionary<string, string> _files = new Dictionary<string, string>(StringComparer.Ordinal);
+
+            public AutosaveProbeStore(string root)
+            {
+                Root = root ?? string.Empty;
+            }
+
+            public string Root { get; private set; }
+            public int ReadCount;
+            public int WriteCount;
+            public bool FailWrites;
+
+            public void Seed(string path, string content)
+            {
+                _files[path ?? string.Empty] = content ?? string.Empty;
+            }
+
+            public Task<IReadOnlyList<FileStore.FileEntry>> ListAsync(string path, CancellationToken ct = default(CancellationToken))
+            {
+                IReadOnlyList<FileStore.FileEntry> empty = new List<FileStore.FileEntry>();
+                return Task.FromResult(empty);
+            }
+
+            public Task<string> ReadTextAsync(string path, CancellationToken ct = default(CancellationToken))
+            {
+                ReadCount++;
+                string text;
+                return Task.FromResult(_files.TryGetValue(path ?? string.Empty, out text) ? text : string.Empty);
+            }
+
+            public Task WriteTextAsync(string path, string content, CancellationToken ct = default(CancellationToken))
+            {
+                if (FailWrites) throw new IOException("模拟写入失败：远端不可写");
+                WriteCount++;
+                _files[path ?? string.Empty] = content ?? string.Empty;
+                return Task.CompletedTask;
+            }
+
+            public Task AppendTextAsync(string path, string content, CancellationToken ct = default(CancellationToken))
+            {
+                throw new NotSupportedException("自检桩不实现 Append");
+            }
+
+            public Task<bool> DeleteAsync(string path, CancellationToken ct = default(CancellationToken))
+            {
+                return Task.FromResult(_files.Remove(path ?? string.Empty));
+            }
+
+            public Task<bool> RenameAsync(string from, string to, CancellationToken ct = default(CancellationToken))
+            {
+                throw new NotSupportedException("自检桩不实现 Rename");
+            }
+
+            public Task<bool> MkDirAsync(string path, CancellationToken ct = default(CancellationToken))
+            {
+                return Task.FromResult(true);
+            }
         }
 
         /// <summary>按 Header 文本在右键菜单里找一项（自检用；找不到返回 null）。</summary>
@@ -6200,136 +6571,20 @@ namespace QuickNote.Cs
                 ok++;
 
                 // 建一份「已配置」的临时配置（本地根在临时目录里，webdav 给假地址只为验证链接行）
-                string pimRoot = Path.Combine(tempRoot, "pim-root");
                 QuickNoteConfig pimCfg = WriteTempJournalConfig(
-                    Path.Combine(tempRoot, "cfg-pim.json"), pimRoot, "journal");
+                    Path.Combine(tempRoot, "cfg-pim.json"), Path.Combine(tempRoot, "pim-root"), "journal");
                 var bridge = new PanelApiBridge(pimCfg);
-                string journalFull = Path.Combine(pimRoot, "journal");
                 string eventUrl = PanelApiBridge.PanelOrigin + "/api/panel/event";
                 string eventBody = "{\"calendarId\":\"journal\",\"summary\":\"" + summary
                                    + "\",\"date\":\"" + date + "\",\"allDay\":true,\"start\":null}";
 
-                // ---- 147. pim-create ----
-                bool createOk = false;
-                string uid = null;
-                string fileName = "<none>";
-                string content = string.Empty;
-                try
-                {
-                    PanelApiResponse createRes = await bridge.HandleCore("POST", eventUrl, eventBody).ConfigureAwait(true);
-                    uid = PanelApiBridge.ReadJsonString(createRes.Body, "uid");
+                // 卡AA 退役：147 pim-create / 148 pim-list / 149 pim-idempotent / 153 pim-naming-day /
+                // 154 pim-naming-day-append / 155 pim-body-body / 156 pim-body-default /
+                // 159 pim-link-local / 160 pim-link-webdav / 162 pim-webdav-write / 163 pim-webdav-list。
+                // 这 11 条断言的对象是「事件 → md 落盘」整条写侧，本卡把它删了（日记改为一天一文件、
+                // 只由主窗按钮创建），写侧不存在之后它们既无法通过、也不该被假实现喂饱。
+                // 读侧能力（md → 事件）由 pim-slug / pim-badrange / pim-binding-* 与新增的 journal-* 覆盖。
 
-                    string[] files = Directory.Exists(journalFull)
-                        ? Directory.GetFiles(journalFull, "*.md")
-                        : new string[0];
-                    if (files.Length == 1)
-                    {
-                        fileName = Path.GetFileName(files[0]);
-                        content = File.ReadAllText(files[0]);
-                    }
-
-                    string maybeUid = "qn-local:" + date + "-" + summary;
-                    // 卡P3：local 后端不再写「- 链接：http://…」假链接，改成落点绝对路径
-                    string localLine = "- 本地：`" + Path.GetFullPath(Path.Combine(journalFull, fileName)) + "`";
-
-                    createOk = createRes.StatusCode == 200
-                               && string.Equals(uid, maybeUid, StringComparison.Ordinal)
-                               && files.Length == 1
-                               && string.Equals(fileName, date + "-" + summary + ".md", StringComparison.Ordinal)
-                               && content.IndexOf("# " + date + " 周五 · " + summary, StringComparison.Ordinal) >= 0
-                               && content.IndexOf("- 时间：全天", StringComparison.Ordinal) >= 0
-                               && content.IndexOf("- 日历：" + summary, StringComparison.Ordinal) >= 0
-                               && content.IndexOf("- UID：`" + maybeUid + "`", StringComparison.Ordinal) >= 0
-                               && content.IndexOf(localLine, StringComparison.Ordinal) >= 0
-                               && content.IndexOf("<!-- qn-journal: uid=" + maybeUid, StringComparison.Ordinal) >= 0
-                               && content.IndexOf("## 备注", StringComparison.Ordinal) >= 0;
-
-                    Say("UI pim-create ok=" + Bool(createOk) + " file=" + fileName + " uid=" + (uid ?? "<null>"));
-                    if (!createOk)
-                    {
-                        Log.Error("pim-create 实际：status=" + createRes.StatusCode + " body=" + createRes.Body
-                                  + " files=" + files.Length + " 文件名='" + fileName + "'");
-                        Log.Error("pim-create 文件内容：\n" + content);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    Log.Error("pim-create 异常：" + ex);
-                }
-                if (!createOk) return ok;
-                ok++;
-
-                // ---- 148. pim-list：同一目录走 bootstrap 能列出来（date/summary/uid 都对）----
-                bool listOk = false;
-                int listEvents = 0;
-                try
-                {
-                    PanelApiResponse listRes = await bridge.HandleCore(
-                        "GET",
-                        PanelApiBridge.PanelOrigin + "/api/panel/bootstrap?from=" + date + "&to=" + date,
-                        null).ConfigureAwait(true);
-
-                    string body = listRes.Body ?? string.Empty;
-                    listEvents = CountOf(body, "\"calendarId\":\"journal\"");
-                    bool dotsOk = body.IndexOf("\"dots\":{\"" + date + "\":1}", StringComparison.Ordinal) >= 0;
-
-                    listOk = listRes.StatusCode == 200
-                             && body.IndexOf("\"configured\":true", StringComparison.Ordinal) >= 0
-                             && listEvents == 1
-                             && dotsOk
-                             && body.IndexOf("\"uid\":\"qn-local:" + date + "-" + summary + "\"", StringComparison.Ordinal) >= 0
-                             && body.IndexOf("\"date\":\"" + date + "\"", StringComparison.Ordinal) >= 0
-                             && body.IndexOf("\"summary\":\"" + summary + "\"", StringComparison.Ordinal) >= 0
-                             && body.IndexOf("\"allDay\":true", StringComparison.Ordinal) >= 0;
-
-                    Say("UI pim-list ok=" + Bool(listOk) + " events=" + listEvents + " dots=" + (dotsOk ? "1" : "0"));
-                    if (!listOk) Log.Error("pim-list 实际：status=" + listRes.StatusCode + " body=" + body);
-                }
-                catch (Exception ex)
-                {
-                    Log.Error("pim-list 异常：" + ex);
-                }
-                if (!listOk) return ok;
-                ok++;
-
-                // ---- 149. pim-idempotent：同 uid 再建 ⇒ 文件数仍 1，只有 updated= 变 ----
-                bool idemOk = false;
-                int idemFiles = 0;
-                try
-                {
-                    string updatedBefore = ReadAnchorUpdated(content);
-                    await Task.Delay(1100).ConfigureAwait(true);   // ISO 秒级：跨一秒才能看出变化
-
-                    PanelApiResponse againRes = await bridge.HandleCore("POST", eventUrl, eventBody).ConfigureAwait(true);
-                    string uid2 = PanelApiBridge.ReadJsonString(againRes.Body, "uid");
-
-                    string[] files = Directory.GetFiles(journalFull, "*.md");
-                    idemFiles = files.Length;
-                    string after = files.Length == 1 ? File.ReadAllText(files[0]) : string.Empty;
-                    string updatedAfter = ReadAnchorUpdated(after);
-
-                    idemOk = againRes.StatusCode == 200
-                             && string.Equals(uid2, uid, StringComparison.Ordinal)
-                             && files.Length == 1
-                             && updatedBefore.Length > 0
-                             && updatedAfter.Length > 0
-                             && !string.Equals(updatedBefore, updatedAfter, StringComparison.Ordinal)
-                             && after.IndexOf("## 备注", StringComparison.Ordinal) >= 0;
-
-                    Say("UI pim-idempotent ok=" + Bool(idemOk) + " files=" + idemFiles);
-                    if (!idemOk)
-                    {
-                        Log.Error("pim-idempotent 实际：uid=" + (uid2 ?? "<null>")
-                                  + " files=" + files.Length + " before=" + updatedBefore
-                                  + " after=" + updatedAfter + " body=" + againRes.Body);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    Log.Error("pim-idempotent 异常：" + ex);
-                }
-                if (!idemOk) return ok;
-                ok++;
 
                 // ---- 150. pim-slug：非法字符 / 空标题 / 超长 ----
                 bool slugOk = false;
@@ -6382,14 +6637,14 @@ namespace QuickNote.Cs
                 if (!badRangeOk) return ok;
                 ok++;
 
-                // ---- 152. pim-naming-default：缺键 ⇒ event / note（两键都登记在扩展表）----
+                // ---- 152. pim-naming-default：缺键 ⇒ day（卡AA：日记恒为一天一文件；两键仍登记在扩展表）----
                 bool namingDefaultOk = false;
                 string namingDefaultValue = "<null>";
                 try
                 {
                     QuickNoteConfig dfltCfg = QuickNoteConfig.LoadFrom(Path.Combine(tempRoot, "cfg-naming-default.json"));
                     namingDefaultValue = dfltCfg.JournalNaming;
-                    namingDefaultOk = string.Equals(dfltCfg.JournalNaming, "event", StringComparison.Ordinal)
+                    namingDefaultOk = string.Equals(dfltCfg.JournalNaming, "day", StringComparison.Ordinal)
                                       && string.Equals(dfltCfg.JournalBody, "note", StringComparison.Ordinal)
                                       && Array.IndexOf(QuickNoteConfig.ExtraFieldKeys, "journal_naming") >= 0
                                       && Array.IndexOf(QuickNoteConfig.ExtraFieldKeys, "journal_body") >= 0;
@@ -6398,7 +6653,7 @@ namespace QuickNote.Cs
                     if (!namingDefaultOk)
                     {
                         Log.Error("pim-naming-default 实际：naming=" + dfltCfg.JournalNaming
-                                  + " body=" + dfltCfg.JournalBody + "（期望 event / note）");
+                                  + " body=" + dfltCfg.JournalBody + "（期望 day / note）");
                     }
                 }
                 catch (Exception ex)
@@ -6408,160 +6663,6 @@ namespace QuickNote.Cs
                 if (!namingDefaultOk) return ok;
                 ok++;
 
-                // ---- 153. pim-naming-day：day 命名只出日期文件名（无 slug），1 个条目小锚 ----
-                bool dayOk = false;
-                string dayFileName = "<none>";
-                int dayEntries = 0;
-                string dayRoot = Path.Combine(tempRoot, "day-root");
-                QuickNoteConfig dayCfg = WriteTempJournalConfig(
-                    Path.Combine(tempRoot, "cfg-day.json"), dayRoot, "journal", "day", "note");
-                var dayBridge = new PanelApiBridge(dayCfg);
-                string dayJournal = Path.Combine(dayRoot, "journal");
-                string dayFilePath = Path.Combine(dayJournal, date + ".md");
-                try
-                {
-                    PanelApiResponse dayRes = await dayBridge.HandleCore("POST", eventUrl, eventBody).ConfigureAwait(true);
-                    string dayUid = PanelApiBridge.ReadJsonString(dayRes.Body, "uid");
-
-                    string[] files = Directory.Exists(dayJournal)
-                        ? Directory.GetFiles(dayJournal, "*.md")
-                        : new string[0];
-                    string dayText = File.Exists(dayFilePath) ? File.ReadAllText(dayFilePath) : string.Empty;
-                    dayEntries = CountOf(dayText, "<!-- qn-entry:");
-
-                    dayOk = dayRes.StatusCode == 200
-                            && string.Equals(dayUid, "qn-local:" + date + "-" + summary, StringComparison.Ordinal)
-                            && files.Length == 1
-                            && string.Equals(Path.GetFileName(dayFilePath), date + ".md", StringComparison.Ordinal)
-                            && dayEntries == 1
-                            && dayText.IndexOf("# " + date + " 周五 · " + summary, StringComparison.Ordinal) >= 0
-                            && dayText.IndexOf("- UID：`qn-local:" + date + "-" + summary + "`", StringComparison.Ordinal) >= 0
-                            // 卡P3：day 模式的落点行同样是本地绝对路径（指向当天那个文件）
-                            && dayText.IndexOf("- 本地：`" + Path.GetFullPath(dayFilePath) + "`", StringComparison.Ordinal) >= 0
-                            && CountOf(dayText, "<!-- qn-journal:") == 1;
-
-                    dayFileName = files.Length == 1 ? Path.GetFileName(files[0]) : "<none>";
-                    Say("UI pim-naming-day ok=" + Bool(dayOk) + " file=" + dayFileName + " entries=" + dayEntries);
-                    if (!dayOk)
-                    {
-                        Log.Error("pim-naming-day 实际：status=" + dayRes.StatusCode + " body=" + dayRes.Body
-                                  + " files=" + files.Length + " file='" + dayFileName + "' entries=" + dayEntries);
-                        Log.Error("pim-naming-day 文件内容：\n" + dayText);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    Log.Error("pim-naming-day 异常：" + ex);
-                }
-                if (!dayOk) return ok;
-                ok++;
-
-                // ---- 154. pim-naming-day-append：同一天第二次 ⇒ 同一文件追加，--- 分隔，两条小锚 ----
-                bool dayAppendOk = false;
-                int dayAppendEntries = 0;
-                try
-                {
-                    string secondSummary = "复盘";
-                    string secondBody = "{\"calendarId\":\"journal\",\"summary\":\"" + secondSummary
-                                        + "\",\"date\":\"" + date + "\",\"allDay\":true,\"start\":null}";
-
-                    PanelApiResponse again = await dayBridge.HandleCore("POST", eventUrl, secondBody).ConfigureAwait(true);
-                    string secondUid = PanelApiBridge.ReadJsonString(again.Body, "uid");
-
-                    string[] files = Directory.Exists(dayJournal)
-                        ? Directory.GetFiles(dayJournal, "*.md")
-                        : new string[0];
-                    string text = File.Exists(dayFilePath) ? File.ReadAllText(dayFilePath) : string.Empty;
-                    dayAppendEntries = CountOf(text, "<!-- qn-entry:");
-
-                    // ListAsync 按条目分别产出事件（一天一个文件 ≠ 一个事件）
-                    PanelApiResponse list = await dayBridge.HandleCore(
-                        "GET",
-                        PanelApiBridge.PanelOrigin + "/api/panel/bootstrap?from=" + date + "&to=" + date,
-                        null).ConfigureAwait(true);
-                    string listBody = list.Body ?? string.Empty;
-
-                    dayAppendOk = again.StatusCode == 200
-                                  && string.Equals(secondUid, "qn-local:" + date + "-" + secondSummary, StringComparison.Ordinal)
-                                  && files.Length == 1
-                                  && dayAppendEntries == 2
-                                  && CountOf(text, "<!-- qn-journal:") == 1      // 文件级锚只留一条
-                                  && text.IndexOf("\n\n---\n\n", StringComparison.Ordinal) >= 0
-                                  && text.IndexOf("uid=qn-local:" + date + "-" + secondSummary, StringComparison.Ordinal) >= 0
-                                  && CountOf(listBody, "\"calendarId\":\"journal\"") == 2
-                                  && listBody.IndexOf("\"dots\":{\"" + date + "\":2}", StringComparison.Ordinal) >= 0;
-
-                    Say("UI pim-naming-day-append ok=" + Bool(dayAppendOk)
-                        + " entries=" + dayAppendEntries + " single_file=" + Bool(files.Length == 1));
-                    if (!dayAppendOk)
-                    {
-                        Log.Error("pim-naming-day-append 实际：status=" + again.StatusCode + " body=" + again.Body
-                                  + " files=" + files.Length + " entries=" + dayAppendEntries
-                                  + " list=" + listBody);
-                        Log.Error("pim-naming-day-append 文件内容：\n" + text);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    Log.Error("pim-naming-day-append 异常：" + ex);
-                }
-                if (!dayAppendOk) return ok;
-                ok++;
-
-                // ---- 155. pim-body-body：body 模式不出现「## 备注」，summary 直接作正文 ----
-                bool bodyModeOk = false;
-                bool bodyHasNote = true;
-                string bodyRoot = Path.Combine(tempRoot, "body-root");
-                QuickNoteConfig bodyCfg = WriteTempJournalConfig(
-                    Path.Combine(tempRoot, "cfg-body.json"), bodyRoot, "journal", "event", "body");
-                var bodyBridge = new PanelApiBridge(bodyCfg);
-                string bodyJournal = Path.Combine(bodyRoot, "journal");
-                try
-                {
-                    PanelApiResponse bodyRes = await bodyBridge.HandleCore("POST", eventUrl, eventBody).ConfigureAwait(true);
-                    string bodyFile = Path.Combine(bodyJournal, date + "-" + summary + ".md");
-                    string bodyText = File.Exists(bodyFile) ? File.ReadAllText(bodyFile) : string.Empty;
-                    bodyHasNote = bodyText.IndexOf("## 备注", StringComparison.Ordinal) >= 0;
-
-                    int anchorEnd = bodyText.IndexOf("-->", StringComparison.Ordinal);
-                    string afterAnchor = anchorEnd < 0 ? string.Empty : bodyText.Substring(anchorEnd + 3);
-
-                    bodyModeOk = bodyRes.StatusCode == 200
-                                 && bodyText.Length > 0
-                                 && !bodyHasNote
-                                 && afterAnchor.TrimStart('\r', '\n') == summary + "\n";
-
-                    Say("UI pim-body-body ok=" + Bool(bodyModeOk) + " has_note_section=" + Bool(bodyHasNote));
-                    if (!bodyModeOk)
-                    {
-                        Log.Error("pim-body-body 实际：status=" + bodyRes.StatusCode + " note=" + Bool(bodyHasNote)
-                                  + " after='" + afterAnchor + "'");
-                        Log.Error("pim-body-body 文件内容：\n" + bodyText);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    Log.Error("pim-body-body 异常：" + ex);
-                }
-                if (!bodyModeOk) return ok;
-                ok++;
-
-                // ---- 156. pim-body-default：默认 note 模式仍有「## 备注」（回归）----
-                bool bodyDefaultOk = false;
-                try
-                {
-                    bool hasNote = content.IndexOf("## 备注", StringComparison.Ordinal) >= 0;
-                    bodyDefaultOk = hasNote && content.IndexOf("\n\n## 备注\n\n" + summary + "\n", StringComparison.Ordinal) >= 0;
-
-                    Say("UI pim-body-default ok=" + Bool(bodyDefaultOk) + " has_note_section=" + Bool(hasNote));
-                    if (!bodyDefaultOk) Log.Error("pim-body-default 实际：文件内容不含「## 备注」节\n" + content);
-                }
-                catch (Exception ex)
-                {
-                    Log.Error("pim-body-default 异常：" + ex);
-                }
-                if (!bodyDefaultOk) return ok;
-                ok++;
 
                 // ---- 157. pim-invalid-values：两个键填垃圾 ⇒ 回落默认，且日志有 Warn ----
                 bool invalidOk = false;
@@ -6655,89 +6756,6 @@ namespace QuickNote.Cs
                 if (!backendDefaultOk) return ok;
                 ok++;
 
-                // ---- 159. pim-link-local：local 产物里没有假 http 链接，有的是绝对路径行 ----
-                bool linkLocalOk = false;
-                bool linkLocalHttp = true;
-                bool linkLocalAbs = false;
-                try
-                {
-                    linkLocalHttp = content.IndexOf("http://", StringComparison.Ordinal) >= 0;
-
-                    const string marker = "- 本地：`";
-                    int at = content.IndexOf(marker, StringComparison.Ordinal);
-                    string extracted = null;
-                    if (at >= 0)
-                    {
-                        int from = at + marker.Length;
-                        int end = content.IndexOf('`', from);
-                        if (end > from) extracted = content.Substring(from, end - from);
-                    }
-
-                    linkLocalAbs = extracted != null
-                                   && Path.IsPathRooted(extracted)
-                                   && File.Exists(extracted)
-                                   && string.Equals(Path.GetFullPath(Path.Combine(journalFull, fileName)),
-                                                    Path.GetFullPath(extracted), StringComparison.OrdinalIgnoreCase);
-
-                    linkLocalOk = !linkLocalHttp && linkLocalAbs;
-                    Say("UI pim-link-local ok=" + Bool(linkLocalOk)
-                        + " has_http=" + Bool(linkLocalHttp) + " has_abs=" + Bool(linkLocalAbs));
-                    if (!linkLocalOk)
-                    {
-                        Log.Error("pim-link-local 实际：has_http=" + Bool(linkLocalHttp)
-                                  + " extracted=" + (extracted ?? "<null>") + "\n" + content);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    Log.Error("pim-link-local 异常：" + ex);
-                }
-                if (!linkLocalOk) return ok;
-                ok++;
-
-                // ---- 160. pim-link-webdav：webdav 后端产物的链接是 webdav.url 前缀 ----
-                // 只验「链接怎么拼」这一件事：用本地临时 store 承载文件，避免为了看一行文本去写远端。
-                bool linkWebDavOk = false;
-                bool linkWebDavHttp = false;
-                string linkWebDavValue = "<none>";
-                try
-                {
-                    string linkRoot = Path.Combine(tempRoot, "link-root");
-                    var linkStore = new FileStore.FileStoreFactory().CreateLocal(linkRoot);
-                    string linkBase = "http://127.0.0.1:5005/Notes/journal";
-                    var linkSource = new MdJournalSource(linkStore, "journal", linkBase, null, null,
-                                                         MdJournalSource.BackendWebDav);
-                    await linkSource.CreateAsync(date, summary, "journal").ConfigureAwait(true);
-
-                    string linkFile = Path.Combine(linkRoot, "journal", date + "-" + summary + ".md");
-                    string linkText = File.Exists(linkFile) ? File.ReadAllText(linkFile) : string.Empty;
-                    string wantLink = "- 链接：" + linkBase + "/" + date + "-" + summary + ".md";
-
-                    linkWebDavHttp = linkText.IndexOf("- 链接：http://", StringComparison.Ordinal) >= 0;
-                    int at = linkText.IndexOf("- 链接：", StringComparison.Ordinal);
-                    if (at >= 0)
-                    {
-                        int eol = linkText.IndexOf('\n', at);
-                        linkWebDavValue = (eol < 0 ? linkText.Substring(at) : linkText.Substring(at, eol - at)).Trim();
-                    }
-
-                    linkWebDavOk = linkWebDavHttp
-                                   && linkText.IndexOf(wantLink, StringComparison.Ordinal) >= 0
-                                   && linkText.IndexOf("- 本地：", StringComparison.Ordinal) < 0;
-
-                    Say("UI pim-link-webdav ok=" + Bool(linkWebDavOk) + " has_http=" + Bool(linkWebDavHttp));
-                    if (!linkWebDavOk)
-                    {
-                        Log.Error("pim-link-webdav 实际：has_http=" + Bool(linkWebDavHttp)
-                                  + " line='" + linkWebDavValue + "'\n" + linkText);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    Log.Error("pim-link-webdav 异常：" + ex);
-                }
-                if (!linkWebDavOk) return ok;
-                ok++;
 
                 // ---- 161. pim-backend-misconfigured：backend=webdav 但 webdav 空 ⇒ configured:false + hint，不建文件 ----
                 bool misconfiguredOk = false;
@@ -6786,144 +6804,223 @@ namespace QuickNote.Cs
                 if (!misconfiguredOk) return ok;
                 ok++;
 
-                // ---- 162. pim-webdav-write：真写一台 WebDAV（用本机真实配置的四键，口令只进内存）----
-                // 163. pim-webdav-list：再从远端读回刚写的那条
-                // 落点目录 journal-p3-verify/ 用完即删；失败也删，别给 NAS 留垃圾。
-                const string verifyDir = "journal-p3-verify";
-                const string verifySummary = "p3-webdav";
-                bool webDavWriteOk = false;
-                bool webDavListOk = false;
-                string webDavUrlText = "<none>";
-                int webDavListEvents = 0;
-                FileStore.IFileStore davStore = null;
-                string davFileName = null;
+                // ============================================================
+                // 卡AA：日记（一天一个 md，按钮建 / 按钮开）6 条
+                //   journal-today-create            无当日文件 ⇒ 建出 <date>.md，内容含日期标题
+                //   journal-today-open-idempotent   已存在 ⇒ 打开且 mtime / 内容不变
+                //   journal-event-write-gone        「从事件生成」的写侧已删：目录文件数不变、无 -<标题>.md
+                //   journal-legacy-naming-warns     journal_naming=event ⇒ 行为等同 day + 废弃 WARN
+                //   journal-day-marker              面板该日标记 true；没有 md 的日期 false
+                //   journal-marker-no-calendar-write 标记渲染期间日历后端写调用 = 0
+                // ============================================================
+                DateTime diaryToday = DateTime.Today;
+                string diaryTodayText = diaryToday.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                string diaryRoot = Path.Combine(tempRoot, "diary-root");
+                string diaryDirFull = Path.Combine(diaryRoot, "journal");
+                QuickNoteConfig diaryCfg = WriteTempJournalConfig(
+                    Path.Combine(tempRoot, "cfg-diary.json"), diaryRoot, "journal");
+                var diaryStore = new FileStore.FileStoreFactory().CreateLocal(diaryRoot);
+                string diaryFile = Path.Combine(diaryDirFull, diaryTodayText + ".md");
+
+                // ---- 200. journal-today-create ----
+                bool diaryCreateOk = false;
+                string diaryCreateDetail = "<none>";
                 try
                 {
-                    QuickNoteConfig realCfg = QuickNoteConfig.Load();
-                    string davUrl = (realCfg.WebDavUrl ?? string.Empty).Trim();
-                    string davUser = (realCfg.WebDavUser ?? string.Empty).Trim();
-                    string davRoot = (realCfg.WebDavRoot ?? string.Empty).Trim();
-                    string davPassword = realCfg.WebDavPassword ?? string.Empty;
+                    int before = Directory.Exists(diaryDirFull) ? Directory.GetFiles(diaryDirFull, "*.md").Length : 0;
+                    DailyNoteResult note = await DailyNoteService.EnsureForConfigAsync(diaryCfg, diaryToday)
+                                                               .ConfigureAwait(true);
+                    string diaryText = File.Exists(diaryFile) ? File.ReadAllText(diaryFile) : string.Empty;
 
-                    if (davUrl.Length == 0 || davUser.Length == 0 || davRoot.Length == 0)
-                    {
-                        Say("UI pim-webdav-write ok=false unavailable=webdav-unconfigured");
-                        Log.Error("pim-webdav-write 跳过：本机配置里 webdav 四键不全（url/user/root 缺一）");
-                        return ok;
-                    }
-
-                    // 口令**不落盘**：临时配置里只写 local_root / journal_dir / backend，webdav 四键在内存里补
-                    string davCfgPath = Path.Combine(tempRoot, "cfg-dav.json");
-                    string davJson =
-                        "{\n" +
-                        "  \"local_root\": " + JsonLiteral(Path.Combine(tempRoot, "dav-root")) + ",\n" +
-                        "  \"journal_dir\": " + JsonLiteral(verifyDir) + ",\n" +
-                        "  \"journal_backend\": \"webdav\"\n" +
-                        "}\n";
-                    File.WriteAllText(davCfgPath, davJson, new UTF8Encoding(false));
-
-                    QuickNoteConfig davCfg = QuickNoteConfig.LoadFrom(davCfgPath);
-                    davCfg.WebDavUrl = davUrl;
-                    davCfg.WebDavUser = davUser;
-                    davCfg.WebDavPassword = davPassword;
-                    davCfg.WebDavRoot = davRoot;
-
-                    davStore = new FileStore.FileStoreFactory().CreateWebDav(davUrl, davUser, davPassword, davRoot);
-                    webDavUrlText = davUrl.TrimEnd('/') + "/" + davRoot.Trim('/') + "/" + verifyDir;
-
-                    var davBridge = new PanelApiBridge(davCfg);
-                    string davBody = "{\"calendarId\":\"journal\",\"summary\":\"" + verifySummary
-                                     + "\",\"date\":\"" + date + "\",\"allDay\":true,\"start\":null}";
-
-                    PanelApiResponse davRes = await davBridge.HandleCore("POST", eventUrl, davBody)
-                                                        .ConfigureAwait(true);
-                    string davUid = PanelApiBridge.ReadJsonString(davRes.Body, "uid");
-                    string wantUid = "qn-local:" + date + "-" + verifySummary;
-
-                    IReadOnlyList<FileStore.FileEntry> davEntries = await davStore.ListAsync(verifyDir)
-                                                                          .ConfigureAwait(true);
-                    string davText = string.Empty;
-                    for (int i = 0; i < davEntries.Count; i++)
-                    {
-                        if (davEntries[i] == null || davEntries[i].IsDirectory) continue;
-                        if (!MdJournalSource.FileNamePattern.IsMatch(davEntries[i].Name ?? string.Empty)) continue;
-                        davFileName = davEntries[i].Name;
-                        davText = await davStore.ReadTextAsync(davEntries[i].Path).ConfigureAwait(true);
-                        break;
-                    }
-
-                    string wantLink = "- 链接：" + webDavUrlText + "/" + (davFileName ?? "<none>");
-                    webDavWriteOk = davRes.StatusCode == 200
-                                    && string.Equals(davUid, wantUid, StringComparison.Ordinal)
-                                    && davFileName != null
-                                    && string.Equals(davFileName, date + "-" + verifySummary + ".md", StringComparison.Ordinal)
-                                    && davText.IndexOf("- UID：`" + wantUid + "`", StringComparison.Ordinal) >= 0
-                                    && davText.IndexOf(wantLink, StringComparison.Ordinal) >= 0
-                                    && davText.IndexOf("<!-- qn-journal: uid=" + wantUid, StringComparison.Ordinal) >= 0;
-
-                    Say("UI pim-webdav-write ok=" + Bool(webDavWriteOk) + " url=" + webDavUrlText
-                        + "/" + (davFileName ?? "<none>"));
-                    if (!webDavWriteOk)
-                    {
-                        Log.Error("pim-webdav-write 实际：status=" + davRes.StatusCode + " body=" + davRes.Body
-                                  + " files=" + davEntries.Count + " file='" + (davFileName ?? "<none>") + "'");
-                        Log.Error("pim-webdav-write 远端内容：\n" + davText);
-                    }
-
-                    if (webDavWriteOk)
-                    {
-                        PanelApiResponse davList = await davBridge.HandleCore(
-                            "GET",
-                            PanelApiBridge.PanelOrigin + "/api/panel/bootstrap?from=" + date + "&to=" + date,
-                            null).ConfigureAwait(true);
-                        string davListBody = davList.Body ?? string.Empty;
-                        webDavListEvents = CountOf(davListBody, "\"calendarId\":\"journal\"");
-
-                        webDavListOk = davList.StatusCode == 200
-                                       && davListBody.IndexOf("\"configured\":true", StringComparison.Ordinal) >= 0
-                                       && webDavListEvents == 1
-                                       && davListBody.IndexOf("\"uid\":\"" + wantUid + "\"", StringComparison.Ordinal) >= 0
-                                       && davListBody.IndexOf("\"summary\":\"" + verifySummary + "\"", StringComparison.Ordinal) >= 0
-                                       && davListBody.IndexOf("\"date\":\"" + date + "\"", StringComparison.Ordinal) >= 0;
-
-                        Say("UI pim-webdav-list ok=" + Bool(webDavListOk) + " events=" + webDavListEvents);
-                        if (!webDavListOk)
-                        {
-                            Log.Error("pim-webdav-list 实际：status=" + davList.StatusCode + " body=" + davListBody);
-                        }
-                    }
-                    else
-                    {
-                        Say("UI pim-webdav-list ok=false events=0（写入没成功，读回无从谈起）");
-                    }
+                    diaryCreateOk = before == 0
+                                    && note != null && note.Created
+                                    && string.Equals(note.Path, "journal/" + diaryTodayText + ".md", StringComparison.Ordinal)
+                                    && File.Exists(diaryFile)
+                                    && diaryText.IndexOf("# " + diaryTodayText, StringComparison.Ordinal) >= 0;
+                    diaryCreateDetail = "created=" + Bool(note != null && note.Created)
+                                        + " path=" + (note == null ? "<null>" : note.Path)
+                                        + " files_before=" + before
+                                        + " has_title=" + Bool(diaryText.IndexOf("# " + diaryTodayText, StringComparison.Ordinal) >= 0);
+                    Say("UI journal-today-create ok=" + Bool(diaryCreateOk) + " " + diaryCreateDetail);
+                    if (!diaryCreateOk) Log.Error("journal-today-create 实际：" + diaryCreateDetail
+                                                  + "\n" + diaryText);
                 }
                 catch (Exception ex)
                 {
-                    Log.Error("pim-webdav-write/list 异常：" + ex);
+                    Log.Error("journal-today-create 异常：" + ex);
+                    Say("UI journal-today-create ok=False ex=" + ex.GetType().Name);
                 }
-                finally
+                if (!diaryCreateOk) return ok;
+                ok++;
+
+                // ---- 201. journal-today-open-idempotent：再点一次 ⇒ 不重写（mtime + 内容逐字节不变）----
+                bool diaryIdemOk = false;
+                string diaryIdemDetail = "<none>";
+                try
                 {
-                    // 远端清理：先删文件，再尽力删空目录（删不掉不算失败，只记一笔）
-                    try
-                    {
-                        if (davStore != null && davFileName != null)
-                        {
-                            bool removed = await davStore.DeleteAsync(verifyDir + "/" + davFileName)
-                                                        .ConfigureAwait(true);
-                            Log.Info("pim-webdav 清理：Delete " + verifyDir + "/" + davFileName + " = " + removed);
-                            bool dirRemoved = await davStore.DeleteAsync(verifyDir).ConfigureAwait(true);
-                            Log.Info("pim-webdav 清理：Delete " + verifyDir + "（空目录）= " + dirRemoved);
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        Log.Warn("pim-webdav 清理失败（远端可能留了 " + verifyDir + " 下的文件）：" + ex.Message);
-                    }
+                    DateTime mtimeBefore = File.GetLastWriteTimeUtc(diaryFile);
+                    string textBefore = File.ReadAllText(diaryFile);
+                    await Task.Delay(1100).ConfigureAwait(true);   // 文件系统时间戳有秒级粒度
+
+                    DailyNoteResult again = await DailyNoteService.EnsureForConfigAsync(diaryCfg, diaryToday)
+                                                                 .ConfigureAwait(true);
+                    DateTime mtimeAfter = File.GetLastWriteTimeUtc(diaryFile);
+                    string textAfter = File.ReadAllText(diaryFile);
+
+                    diaryIdemOk = again != null && !again.Created
+                                  && string.Equals(again.Path, "journal/" + diaryTodayText + ".md", StringComparison.Ordinal)
+                                  && mtimeAfter == mtimeBefore
+                                  && string.Equals(textAfter, textBefore, StringComparison.Ordinal)
+                                  && string.Equals(again.Text, textBefore, StringComparison.Ordinal);
+                    diaryIdemDetail = "created=" + Bool(again != null && again.Created)
+                                      + " mtime_same=" + Bool(mtimeAfter == mtimeBefore)
+                                      + " text_same=" + Bool(string.Equals(textAfter, textBefore, StringComparison.Ordinal));
+                    Say("UI journal-today-open-idempotent ok=" + Bool(diaryIdemOk) + " " + diaryIdemDetail);
+                    if (!diaryIdemOk) Log.Error("journal-today-open-idempotent 实际：" + diaryIdemDetail);
                 }
-                if (!webDavWriteOk) return ok;
+                catch (Exception ex)
+                {
+                    Log.Error("journal-today-open-idempotent 异常：" + ex);
+                    Say("UI journal-today-open-idempotent ok=False ex=" + ex.GetType().Name);
+                }
+                if (!diaryIdemOk) return ok;
                 ok++;
-                if (!webDavListOk) return ok;
+
+                // ---- 202. journal-event-write-gone：事件 → md 的写侧不存在（直接调用 + 桥调用各一次）----
+                bool eventWriteGoneOk = false;
+                string eventWriteGoneDetail = "<none>";
+                try
+                {
+                    int before = Directory.GetFiles(diaryDirFull, "*.md").Length;
+
+                    var readOnlyMd = new MdJournalSource(diaryStore, "journal", null, "event", "note", "local");
+                    string ghostUid = await readOnlyMd.CreateAsync(diaryTodayText, "又一个事件", "journal")
+                                                      .ConfigureAwait(true);
+
+                    var ghostBridge = new PanelApiBridge(WriteTempJournalConfig(
+                        Path.Combine(tempRoot, "cfg-ghost.json"), diaryRoot, "journal"));
+                    PanelApiResponse ghost = await ghostBridge.HandleCore("POST", eventUrl, eventBody)
+                                                             .ConfigureAwait(true);
+
+                    int after = Directory.GetFiles(diaryDirFull, "*.md").Length;
+                    // 「-<标题>.md」形态 = 历史的一事件一文件；现在一个都不该新出现
+                    string[] allMd = Directory.GetFiles(diaryDirFull, "*.md");
+                    int slugCount = 0;
+                    for (int i = 0; i < allMd.Length; i++)
+                    {
+                        if (MdJournalSource.FileNamePattern.IsMatch(Path.GetFileName(allMd[i]))) slugCount++;
+                    }
+                    bool anySlug = slugCount > 0;
+
+                    eventWriteGoneOk = before == 1 && after == 1 && !anySlug
+                                       && !string.IsNullOrEmpty(ghostUid)
+                                       && ghost.Body.IndexOf("\"ok\":true", StringComparison.Ordinal) >= 0
+                                       && !File.Exists(Path.Combine(diaryDirFull, diaryTodayText + "-又一个事件.md"));
+                    eventWriteGoneDetail = "files=" + before + "→" + after + " slug_files=" + slugCount
+                                           + " ghost_uid=" + (ghostUid ?? "<null>")
+                                           + " bridge=" + (ghost.Body ?? "<null>");
+                    Say("UI journal-event-write-gone ok=" + Bool(eventWriteGoneOk) + " " + eventWriteGoneDetail);
+                    if (!eventWriteGoneOk) Log.Error("journal-event-write-gone 实际：" + eventWriteGoneDetail);
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("journal-event-write-gone 异常：" + ex);
+                    Say("UI journal-event-write-gone ok=False ex=" + ex.GetType().Name);
+                }
+                if (!eventWriteGoneOk) return ok;
                 ok++;
+
+                // ---- 203. journal-legacy-naming-warns：旧值 event ⇒ 行为等同 day + 一条废弃 WARN ----
+                bool legacyNamingOk = false;
+                string legacyNamingDetail = "<none>";
+                try
+                {
+                    long logOffset = LogLength();
+                    string legacyRoot = Path.Combine(tempRoot, "legacy-root");
+                    QuickNoteConfig legacyCfg = WriteTempJournalConfig(
+                        Path.Combine(tempRoot, "cfg-legacy-naming.json"), legacyRoot, "journal", "event", "note");
+                    string tail = LogSince(logOffset);
+                    bool warned = tail.IndexOf("journal_naming 已废弃", StringComparison.Ordinal) >= 0;
+
+                    DailyNoteResult legacyNote = await DailyNoteService.EnsureForConfigAsync(legacyCfg, diaryToday)
+                                                                      .ConfigureAwait(true);
+                    string legacyFile = Path.Combine(legacyRoot, "journal", diaryTodayText + ".md");
+                    bool dayShape = legacyNote != null
+                                    && string.Equals(legacyNote.Path, "journal/" + diaryTodayText + ".md", StringComparison.Ordinal)
+                                    && File.Exists(legacyFile);
+
+                    legacyNamingOk = warned && dayShape;
+                    legacyNamingDetail = "warned=" + Bool(warned) + " path="
+                                         + (legacyNote == null ? "<null>" : legacyNote.Path)
+                                         + " day_shape=" + Bool(dayShape);
+                    Say("UI journal-legacy-naming-warns ok=" + Bool(legacyNamingOk) + " " + legacyNamingDetail);
+                    if (!legacyNamingOk) Log.Error("journal-legacy-naming-warns 实际：" + legacyNamingDetail);
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("journal-legacy-naming-warns 异常：" + ex);
+                    Say("UI journal-legacy-naming-warns ok=False ex=" + ex.GetType().Name);
+                }
+                if (!legacyNamingOk) return ok;
+                ok++;
+
+                // ---- 204. journal-day-marker：有 md 的那天有标记，没有的那天没有 ----
+                bool markerOk = false;
+                string markerDetail = "<none>";
+                var markerCal = new PanelFakeCalendar();
+                var markerView = new CalendarPanelView();
+                try
+                {
+                    markerView.ConfigureDiary(diaryStore, "journal", "local");
+                    await markerView.AttachAsync(
+                        new PanelCalendarSource(markerCal, "cal1", new PanelFakeMdSource(), delegate { return true; }),
+                        "caldav").ConfigureAwait(true);
+                    await markerView.RefreshDiaryDaysAsync().ConfigureAwait(true);
+
+                    DateTime withDiary = diaryToday;
+                    DateTime withoutDiary = diaryToday.AddDays(1);
+                    bool onData = markerView.IsDiaryDay(withDiary);
+                    bool onDot = markerView.DiaryDotVisible(withDiary);
+                    bool offData = markerView.IsDiaryDay(withoutDiary);
+                    bool offDot = markerView.DiaryDotVisible(withoutDiary);
+
+                    markerOk = onData && onDot && !offData && !offDot;
+                    markerDetail = "with_data=" + Bool(onData) + " with_dot=" + Bool(onDot)
+                                   + " without_data=" + Bool(offData) + " without_dot=" + Bool(offDot);
+                    Say("UI journal-day-marker ok=" + Bool(markerOk) + " " + markerDetail);
+                    if (!markerOk) Log.Error("journal-day-marker 实际：" + markerDetail);
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("journal-day-marker 异常：" + ex);
+                    Say("UI journal-day-marker ok=False ex=" + ex.GetType().Name);
+                }
+                if (!markerOk) return ok;
+                ok++;
+
+                // ---- 205. journal-marker-no-calendar-write：只读标记不碰日历后端（写调用 = 0）----
+                bool markerNoWriteOk = false;
+                string markerNoWriteDetail = "<none>";
+                try
+                {
+                    int getBefore = markerCal.GetCalls;
+                    await markerView.RefreshDiaryDaysAsync().ConfigureAwait(true);
+                    int writeCalls = markerCal.UpdateCalls + markerCal.DeleteCalls + markerCal.Events.Count;
+
+                    markerNoWriteOk = writeCalls == 0 && markerCal.GetCalls == getBefore;
+                    markerNoWriteDetail = "write_calls=" + writeCalls
+                                          + " get_before=" + getBefore + " get_after=" + markerCal.GetCalls;
+                    Say("UI journal-marker-no-calendar-write ok=" + Bool(markerNoWriteOk) + " " + markerNoWriteDetail);
+                    if (!markerNoWriteOk) Log.Error("journal-marker-no-calendar-write 实际：" + markerNoWriteDetail);
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("journal-marker-no-calendar-write 异常：" + ex);
+                    Say("UI journal-marker-no-calendar-write ok=False ex=" + ex.GetType().Name);
+                }
+                if (!markerNoWriteOk) return ok;
+                ok++;
+
 
                 return ok;
             }
@@ -6973,9 +7070,9 @@ namespace QuickNote.Cs
         ///   186 bind-unconfigured-mtime   caldav 未配置 ⇒ configured:false + hint，bindings.json 的 mtime 不变
         ///
         /// 全部用临时配置 / 临时目录 + fake 日历服务，不碰真实 data\quicknote_config.json。
-        /// 返回值 = 通过段数（0..39；卡VW 之后 33，卡Y 再 +6）。
+        /// 返回值 = 通过段数（0..57；卡VW 之后 33，卡Y 再 +6，卡Z 再 +13，卡AB 再 +5）。
         /// </summary>
-        private static async Task<int> RunBatchZStepsAsync()
+        private static async Task<int> RunBatchZStepsAsync(EditorWindow window)
         {
             int ok = 0;
             string tempRoot = Path.Combine(Path.GetTempPath(), "qn-z-" + Guid.NewGuid().ToString("N"));
@@ -7061,11 +7158,23 @@ namespace QuickNote.Cs
                 string eventBody = "{\"calendarId\":\"journal\",\"summary\":\"" + summary
                                    + "\",\"date\":\"" + date + "\",\"allDay\":true,\"start\":null}";
 
-                PanelApiResponse createRes = await calBridge.HandleCore("POST", eventUrl, eventBody)
-                                                      .ConfigureAwait(true);
-                string mdUid = PanelApiBridge.ReadJsonString(createRes.Body, "uid");
+                // 卡AA：md 写侧已删除，这里由**测试自己**按历史格式落一份（就是老产物的逐字节形态）。
+                // 下面几条断言（bound / orphan / fallback / meta-rewrite / touchmeta）测的是**读侧**，
+                // 用磁盘上的历史 md 做样本，等价于「用户当年生成、至今还在」的那些文件。
+                string mdUid = "qn-local:" + date + "-" + summary;
                 string mdPath = Path.Combine(journalFull, date + "-" + summary + ".md");
-                string mdText = File.Exists(mdPath) ? File.ReadAllText(mdPath) : string.Empty;
+                Directory.CreateDirectory(journalFull);
+                File.WriteAllText(mdPath,
+                    "# " + date + " " + MdJournalSource.Weekday(new DateTime(2026, 11, 27)) + " · " + summary + "\n\n"
+                    + "- 时间：全天\n"
+                    + "- 日历：" + summary + "\n"
+                    + "- UID：`" + mdUid + "`\n"
+                    + "\n"
+                    + "<!-- qn-journal: uid=" + mdUid
+                    + " created=2026-11-27T09:00:00 updated=2026-11-27T09:00:00 -->\n\n"
+                    + "## 备注\n\n" + summary + "\n",
+                    new UTF8Encoding(false));
+                string mdText = File.ReadAllText(mdPath);
 
                 var mdSource = new MdJournalSource(calCfg.LocalStore, "journal", null, "event", "note", "local");
 
@@ -7573,14 +7682,17 @@ namespace QuickNote.Cs
                         null).ConfigureAwait(true);
                     string listBody = listed.Body ?? string.Empty;
 
+                    // 卡AA：这条断言的主体是「本机日历层真落盘 .ics」。
+                    // 原来还顺带验「同一次记一笔会写 journal/<date>-<标题>.md 并 bound」——
+                    // 那是被删掉的写侧；现在要求正好相反：只写 .ics，**不生成 md**，所以 binding=missing。
                     writeOk = !string.IsNullOrEmpty(writeUid)
-                              && File.Exists(writeMd)
                               && writeFiles == 1
+                              && !File.Exists(writeMd)
                               && icsText.IndexOf("BEGIN:VCALENDAR", StringComparison.Ordinal) >= 0
                               && icsText.IndexOf(writeUid, StringComparison.Ordinal) >= 0
                               && listBody.IndexOf("\"configured\":true", StringComparison.Ordinal) >= 0
                               && CountOf(listBody, "\"calendarId\":") == 1
-                              && listBody.IndexOf("\"binding\":\"bound\"", StringComparison.Ordinal) >= 0;
+                              && listBody.IndexOf("\"binding\":\"missing\"", StringComparison.Ordinal) >= 0;
 
                     Say("UI cal-local-write ok=" + Bool(writeOk) + " files=" + writeFiles);
                     if (!writeOk)
@@ -8730,6 +8842,18 @@ namespace QuickNote.Cs
                 if (!multiOk) return ok;
                 ok++;
 
+                // ---- 卡Z：远端文件名索引 + 加速层（13 条；计入本段分母）----
+                int cardZOk = await RunCardZStepsAsync(window).ConfigureAwait(true);
+                ok += cardZOk;
+
+                // ---- 卡AB：配置备份/还原（5 条，计入本段分母）----
+                int cardAbOk = await RunCardABStepsAsync().ConfigureAwait(true);
+                ok += cardAbOk;
+
+                // ---- 卡AC：正式文件的实时临时快照（6 条，计入本段分母）----
+                int cardAcOk = await RunCardACStepsAsync(window).ConfigureAwait(true);
+                ok += cardAcOk;
+
                 return ok;
             }
             catch (Exception ex)
@@ -8752,6 +8876,429 @@ namespace QuickNote.Cs
                     Log.Warn("批Z selftest：清理临时目录失败：" + ex.Message);
                 }
             }
+        }
+
+        // ================================================================ 卡AB：配置备份 / 还原
+
+        /// <summary>
+        /// 卡AB 的源配置：中文路径 + 六条热键 + 两个口令 + 两个**白名单外**的键
+        /// （<c>webdav.passcode</c> / <c>legacy_thing</c>）—— 用来证明导出是「只拷已知键」而不是「删已知敏感键」。
+        /// </summary>
+        private const string AbSourceConfigJson = @"{
+  ""local_root"": ""D:\\笔记库\\中文目录"",
+  ""webdav"": { ""url"": ""http://127.0.0.1:5005/dav"", ""user"": ""qn"", ""password"": ""SECRET-WEBDAV"", ""root"": ""/Notes"", ""public_url"": ""https://example.invalid/Notes"", ""passcode"": ""hint-zzz"" },
+  ""caldav"": { ""url"": ""http://127.0.0.1:5000/cal"", ""user"": ""caluser"", ""password"": ""SECRET-CALDAV"", ""default"": ""work"", ""sync"": [""work"", ""home""] },
+  ""append_targets"": [ { ""name"": ""默认"", ""type"": ""local"", ""path"": ""notes/inbox.md"" } ],
+  ""append_target"": { ""type"": ""local"", ""path"": ""notes/inbox.md"" },
+  ""template"": ""%datetime% %content%"",
+  ""hotkey"": ""ctrl+alt+q"",
+  ""wake_hotkey"": ""ctrl+alt+f1"",
+  ""preview_hotkey"": ""ctrl+p"",
+  ""float_hotkey"": ""ctrl+shift+t"",
+  ""panel_hotkey"": ""ctrl+alt+c"",
+  ""search_hotkey"": ""ctrl+shift+f"",
+  ""toast_append"": true, ""autostart"": false, ""preview_w"": 540, ""preview_h"": 700,
+  ""register_md"": false, ""word_wrap"": true, ""md_autocomplete"": true, ""draft_calc"": true,
+  ""tree_position"": ""left"", ""float_alpha"": 0.88, ""temp_ttl_days"": 7, ""font_size"": 14,
+  ""software_render"": false, ""theme"": ""dark"",
+  ""journal_dir"": ""日记/2026"", ""journal_source"": ""md"", ""journal_backend"": ""local"",
+  ""calendar_backend"": ""local"", ""calendar_id"": ""work"",
+  ""calendar_location"": ""local"", ""calendar_dir"": ""calendar"",
+  ""calendar_link_base"": ""https://example.invalid/Notes"",
+  ""preview_engine"": ""native"", ""preview_theme"": ""github"", ""tab_color_by_kind"": true,
+  ""window_x"": 10, ""window_y"": 20, ""window_w"": 1200, ""window_h"": 800,
+  ""backup"": { ""remote_path"": ""backups/qn"", ""last_export"": """", ""include_secrets"": false, ""keep_local_copies"": 3 },
+  ""temp_cache"": {},
+  ""legacy_thing"": 1
+}";
+
+        /// <summary>
+        /// 卡AB：配置备份 / 还原 5 条（全部在 %TEMP% 下跑，不碰真实配置）。
+        ///
+        ///   backup-export-excludes-secrets  默认包 payload 无任何 *pass* 键、无口令值；白名单外的键被忽略
+        ///   backup-export-import-roundtrip  导出 → 还原到临时配置 ⇒ 全部非敏感键值一致（含中文路径 / 热键）
+        ///   backup-encrypted-roundtrip      include_secrets=true + 主口令 ⇒ 正确口令能还原出口令字段
+        ///   backup-wrong-pass-rejected      错口令 / 被篡改 ⇒ 明确失败，且现有配置 mtime 与内容一个字节不变
+        ///   backup-restore-leaves-bak       还原成功后同目录有 quicknote_config.json.bak-*，内容 = 还原前配置
+        /// </summary>
+        private static async Task<int> RunCardABStepsAsync()
+        {
+            int ok = 0;
+            string tempRoot = Path.Combine(Path.GetTempPath(), "qn-ab-" + Guid.NewGuid().ToString("N"));
+            var utf8 = new UTF8Encoding(false);
+
+            try
+            {
+                Directory.CreateDirectory(tempRoot);
+
+                string srcPath = Path.Combine(tempRoot, "quicknote_config.json");
+                File.WriteAllText(srcPath, AbSourceConfigJson, utf8);
+                QuickNoteConfig cfg = QuickNoteConfig.LoadFrom(srcPath);
+
+                // ---- AB-1. backup-export-excludes-secrets ----
+                bool excludeOk = false;
+                string excludeDetail = "<none>";
+                string plainPath = null;
+                try
+                {
+                    string dir = Path.Combine(tempRoot, "plain");
+                    var opt = new ConfigBackupOptions { RemotePath = string.Empty, IncludeSecrets = false, KeepLocalCopies = 3 };
+                    ConfigBackupExportResult r = await ConfigBackupService
+                        .ExportAsync(cfg, opt, string.Empty, dir).ConfigureAwait(true);
+
+                    ConfigBackupInspectResult doc = r.Ok ? ConfigBackupService.Inspect(r.LocalPath, string.Empty) : null;
+                    string text = r.Ok ? File.ReadAllText(r.LocalPath, Encoding.UTF8) : string.Empty;
+                    string payload = doc != null && doc.Ok ? doc.PayloadJson : string.Empty;
+
+                    string leakKey = payload.Length > 0 ? ConfigBackupService.FindSensitiveKey(payload) : "payload-missing";
+                    bool noSecretValue = text.IndexOf("SECRET-WEBDAV", StringComparison.Ordinal) < 0
+                                         && text.IndexOf("SECRET-CALDAV", StringComparison.Ordinal) < 0
+                                         && text.IndexOf("hint-zzz", StringComparison.Ordinal) < 0;
+                    bool keepsNonSecret = payload.IndexOf("中文目录", StringComparison.Ordinal) >= 0
+                                          && payload.IndexOf("ctrl+alt+q", StringComparison.Ordinal) >= 0
+                                          && payload.IndexOf("日记/2026", StringComparison.Ordinal) >= 0;
+
+                    // backup 节本身的读写往返（走 QuickNoteConfig 真实的 ToJson/LoadFrom，不只看服务里的 payload）
+                    string echoPath = Path.Combine(tempRoot, "echo_config.json");
+                    cfg.SaveTo(echoPath);
+                    QuickNoteConfig echo = QuickNoteConfig.LoadFrom(echoPath);
+                    string echoText = File.ReadAllText(echoPath, Encoding.UTF8);
+                    bool backupSectionEcho = string.Equals(echo.BackupRemotePath, "backups/qn", StringComparison.Ordinal)
+                                             && echo.BackupKeepLocalCopies == 3
+                                             && !echo.BackupIncludeSecrets
+                                             && string.Equals(echo.BackupLastExport, string.Empty, StringComparison.Ordinal)
+                                             && echoText.IndexOf("\"backup\": {", StringComparison.Ordinal) >= 0;
+
+                    excludeOk = r.Ok && doc != null && doc.Ok && !doc.IncludesSecrets
+                                && leakKey == null && noSecretValue && keepsNonSecret && backupSectionEcho;
+                    excludeDetail = "file=" + (r.FileName ?? "<none>")
+                                    + " leak=" + (leakKey ?? "none")
+                                    + " secret_value=" + Bool(!noSecretValue)
+                                    + " keeps_nonsecret=" + Bool(keepsNonSecret)
+                                    + " backup_section=" + Bool(backupSectionEcho)
+                                    + " ignored=" + r.IgnoredKeys.Count
+                                    + "[" + string.Join(",", r.IgnoredKeys) + "]";
+                    if (r.Ok) plainPath = r.LocalPath;
+
+                    Say("UI backup-export-excludes-secrets ok=" + Bool(excludeOk) + " " + excludeDetail);
+                    if (!excludeOk)
+                    {
+                        Log.Error("backup-export-excludes-secrets 实际：" + excludeDetail
+                                  + " error=" + (r.Error ?? "<none>"));
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("backup-export-excludes-secrets 异常：" + ex);
+                    Say("UI backup-export-excludes-secrets ok=False ex=" + ex.GetType().Name);
+                }
+                if (!excludeOk || plainPath == null) return ok;
+                ok++;
+
+                // ---- AB-2. backup-export-import-roundtrip ----
+                bool roundtripOk = false;
+                string roundtripDetail = "<none>";
+                string restoreDir = Path.Combine(tempRoot, "restore");
+                string restorePath = Path.Combine(restoreDir, "quicknote_config.json");
+                string beforeRestoreText = "{\n  \"local_root\": \"D:/before-restore\"\n}\n";
+                try
+                {
+                    Directory.CreateDirectory(restoreDir);
+                    File.WriteAllText(restorePath, beforeRestoreText, utf8);
+
+                    ConfigBackupRestoreResult rr = ConfigBackupService.Restore(plainPath, string.Empty, restorePath);
+                    QuickNoteConfig restored = QuickNoteConfig.LoadFrom(restorePath);
+
+                    string want = AbConfigSnapshot(cfg);
+                    string got = AbConfigSnapshot(restored);
+                    roundtripOk = rr.Ok && string.Equals(want, got, StringComparison.Ordinal);
+                    roundtripDetail = "restored=" + Bool(rr.Ok)
+                                      + " keys_equal=" + Bool(string.Equals(want, got, StringComparison.Ordinal))
+                                      + " keys=" + want.Split('\n').Length;
+                    if (!string.Equals(want, got, StringComparison.Ordinal))
+                    {
+                        Log.Error("backup-export-import-roundtrip 差异：\nwant:\n" + want + "\ngot:\n" + got);
+                    }
+
+                    Say("UI backup-export-import-roundtrip ok=" + Bool(roundtripOk) + " " + roundtripDetail);
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("backup-export-import-roundtrip 异常：" + ex);
+                    Say("UI backup-export-import-roundtrip ok=False ex=" + ex.GetType().Name);
+                }
+                if (!roundtripOk) return ok;
+                ok++;
+
+                // ---- AB-3. backup-encrypted-roundtrip ----
+                bool encOk = false;
+                string encDetail = "<none>";
+                string encPath = null;
+                const string masterPassword = "主口令-Ab-2026";
+                try
+                {
+                    string dir = Path.Combine(tempRoot, "enc");
+                    var optEnc = new ConfigBackupOptions { RemotePath = string.Empty, IncludeSecrets = true, KeepLocalCopies = 2 };
+
+                    // 勾了含凭据却没给主口令 ⇒ 必须拒绝（且不能留下任何文件）
+                    ConfigBackupExportResult refused = await ConfigBackupService
+                        .ExportAsync(cfg, optEnc, string.Empty, dir).ConfigureAwait(true);
+
+                    ConfigBackupExportResult r = await ConfigBackupService
+                        .ExportAsync(cfg, optEnc, masterPassword, dir).ConfigureAwait(true);
+
+                    string text = r.Ok ? File.ReadAllText(r.LocalPath, Encoding.UTF8) : string.Empty;
+                    bool noPlain = text.IndexOf("SECRET-WEBDAV", StringComparison.Ordinal) < 0
+                                   && text.IndexOf("SECRET-CALDAV", StringComparison.Ordinal) < 0
+                                   && text.IndexOf("\"payload\"", StringComparison.Ordinal) < 0;
+
+                    ConfigBackupInspectResult doc = r.Ok
+                        ? ConfigBackupService.Inspect(r.LocalPath, masterPassword) : null;
+                    bool payloadHasSecrets = doc != null && doc.Ok && doc.IncludesSecrets
+                                             && doc.PayloadJson.IndexOf("SECRET-WEBDAV", StringComparison.Ordinal) >= 0
+                                             && doc.PayloadJson.IndexOf("SECRET-CALDAV", StringComparison.Ordinal) >= 0
+                                             && ConfigBackupService.FindSensitiveKey(doc.PayloadJson) != null;
+
+                    string encCfgPath = Path.Combine(tempRoot, "enc-restored", "quicknote_config.json");
+                    ConfigBackupRestoreResult rr = r.Ok
+                        ? ConfigBackupService.Restore(r.LocalPath, masterPassword, encCfgPath) : null;
+                    QuickNoteConfig back = rr != null && rr.Ok ? QuickNoteConfig.LoadFrom(encCfgPath) : null;
+                    bool passwordsBack = back != null
+                                         && string.Equals(back.WebDavPassword, "SECRET-WEBDAV", StringComparison.Ordinal)
+                                         && string.Equals(back.CalDavPassword, "SECRET-CALDAV", StringComparison.Ordinal);
+
+                    encOk = !refused.Ok
+                            && refused.Error != null && refused.Error.IndexOf("主口令", StringComparison.Ordinal) >= 0
+                            && r.Ok && r.Encrypted && noPlain && payloadHasSecrets
+                            && rr != null && rr.Ok && passwordsBack;
+                    encDetail = "refused_no_pwd=" + Bool(!refused.Ok)
+                                + " encrypted=" + Bool(r.Encrypted)
+                                + " plaintext_leak=" + Bool(!noPlain)
+                                + " passwords_back=" + Bool(passwordsBack);
+                    if (r.Ok) encPath = r.LocalPath;
+
+                    Say("UI backup-encrypted-roundtrip ok=" + Bool(encOk) + " " + encDetail);
+                    if (!encOk)
+                    {
+                        Log.Error("backup-encrypted-roundtrip 实际：" + encDetail
+                                  + " refused='" + (refused.Error ?? "") + "' r.error=" + (r.Error ?? ""));
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("backup-encrypted-roundtrip 异常：" + ex);
+                    Say("UI backup-encrypted-roundtrip ok=False ex=" + ex.GetType().Name);
+                }
+                if (!encOk || encPath == null) return ok;
+                ok++;
+
+                // ---- AB-4. backup-wrong-pass-rejected（错口令 + 被篡改，都不许动现有配置）----
+                bool rejectOk = false;
+                string rejectDetail = "<none>";
+                try
+                {
+                    string guardDir = Path.Combine(tempRoot, "guard");
+                    Directory.CreateDirectory(guardDir);
+                    string guardPath = Path.Combine(guardDir, "quicknote_config.json");
+                    const string guardText = "{\n  \"local_root\": \"D:/未改动\"\n}\n";
+                    File.WriteAllText(guardPath, guardText, utf8);
+
+                    byte[] beforeBytes = File.ReadAllBytes(guardPath);
+                    DateTime beforeMtime = File.GetLastWriteTimeUtc(guardPath);
+
+                    ConfigBackupInspectResult wrongDoc = ConfigBackupService.Inspect(encPath, "错口令-xyz");
+                    ConfigBackupRestoreResult wrongRestore = ConfigBackupService.Restore(encPath, "错口令-xyz", guardPath);
+
+                    string tamperPath = Path.Combine(guardDir, "tampered.qnbak");
+                    string encText = File.ReadAllText(encPath, Encoding.UTF8);
+                    File.WriteAllText(tamperPath, TamperEncryptedText(encText), utf8);
+                    ConfigBackupInspectResult tamperDoc = ConfigBackupService.Inspect(tamperPath, masterPassword);
+                    ConfigBackupRestoreResult tamperRestore =
+                        ConfigBackupService.Restore(tamperPath, masterPassword, guardPath);
+
+                    bool bytesSame = AbBytesEqual(beforeBytes, File.ReadAllBytes(guardPath));
+                    bool mtimeSame = beforeMtime == File.GetLastWriteTimeUtc(guardPath);
+                    bool wrongHmac = wrongDoc.Error != null && wrongDoc.Error.IndexOf("HMAC", StringComparison.Ordinal) >= 0;
+                    bool tamperHmac = tamperDoc.Error != null && tamperDoc.Error.IndexOf("HMAC", StringComparison.Ordinal) >= 0;
+
+                    rejectOk = !wrongDoc.Ok && !wrongRestore.Ok && wrongHmac
+                               && !tamperDoc.Ok && !tamperRestore.Ok && tamperHmac
+                               && bytesSame && mtimeSame;
+                    rejectDetail = "wrong_ok=" + Bool(wrongDoc.Ok) + " wrong_hmac=" + Bool(wrongHmac)
+                                   + " tamper_ok=" + Bool(tamperDoc.Ok) + " tamper_hmac=" + Bool(tamperHmac)
+                                   + " bytes_same=" + Bool(bytesSame) + " mtime_same=" + Bool(mtimeSame);
+
+                    Say("UI backup-wrong-pass-rejected ok=" + Bool(rejectOk) + " " + rejectDetail);
+                    if (!rejectOk)
+                    {
+                        Log.Error("backup-wrong-pass-rejected 实际：" + rejectDetail
+                                  + " wrong='" + (wrongDoc.Error ?? "") + "' tamper='" + (tamperDoc.Error ?? "") + "'");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("backup-wrong-pass-rejected 异常：" + ex);
+                    Say("UI backup-wrong-pass-rejected ok=False ex=" + ex.GetType().Name);
+                }
+                if (!rejectOk) return ok;
+                ok++;
+
+                // ---- AB-5. backup-restore-leaves-bak ----
+                bool bakOk = false;
+                string bakDetail = "<none>";
+                try
+                {
+                    String[] baks = Directory.GetFiles(restoreDir, "quicknote_config.json.bak-*");
+                    string bakText = baks.Length > 0 ? File.ReadAllText(baks[0], Encoding.UTF8) : string.Empty;
+                    bakOk = baks.Length > 0 && string.Equals(bakText, beforeRestoreText, StringComparison.Ordinal);
+                    bakDetail = "count=" + baks.Length
+                                + " content_equal=" + Bool(string.Equals(bakText, beforeRestoreText, StringComparison.Ordinal))
+                                + " name=" + (baks.Length > 0 ? Path.GetFileName(baks[0]) : "<none>");
+
+                    Say("UI backup-restore-leaves-bak ok=" + Bool(bakOk) + " " + bakDetail);
+                    if (!bakOk) Log.Error("backup-restore-leaves-bak 实际：" + bakDetail);
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("backup-restore-leaves-bak 异常：" + ex);
+                    Say("UI backup-restore-leaves-bak ok=False ex=" + ex.GetType().Name);
+                }
+                if (!bakOk) return ok;
+                ok++;
+
+                return ok;
+            }
+            catch (Exception ex)
+            {
+                Log.Error("卡AB selftest 异常：" + ex);
+                return ok;
+            }
+            finally
+            {
+                try
+                {
+                    if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true);
+                }
+                catch (Exception ex)
+                {
+                    Log.Warn("卡AB selftest：清理临时目录失败：" + ex.Message);
+                }
+            }
+        }
+
+        /// <summary>
+        /// 卡AB 往返判据：把一份配置的**非敏感**键值拍平成一串（不含密码、不含 last_export 这类时间戳）。
+        /// 只要有一项不同，restore 后重读就会在这里露出来。
+        /// </summary>
+        private static string AbConfigSnapshot(QuickNoteConfig c)
+        {
+            var sb = new StringBuilder();
+            Action<string, string> add = delegate(string key, string value)
+            {
+                sb.Append(key).Append('=').Append(value ?? "<null>").Append('\n');
+            };
+
+            add("local_root", c.LocalRootRaw);
+            add("webdav.url", c.WebDavUrl);
+            add("webdav.user", c.WebDavUser);
+            add("webdav.root", c.WebDavRoot);
+            add("webdav.public_url", c.WebDavPublicUrl);
+            add("caldav.url", c.CalDavUrl);
+            add("caldav.user", c.CalDavUser);
+            add("caldav.default", c.CalDavDefaultId);
+            add("caldav.sync", c.CalDavSyncIds == null ? "<null>" : string.Join(",", c.CalDavSyncIds));
+
+            var targets = new List<string>();
+            if (c.AppendTargets != null)
+            {
+                for (int i = 0; i < c.AppendTargets.Count; i++)
+                {
+                    AppendTarget t = c.AppendTargets[i];
+                    targets.Add(t == null ? "<null>" : (t.Name + "|" + t.Type + "|" + t.Path));
+                }
+            }
+            add("append_targets", string.Join(";", targets));
+            add("append_target", c.AppendTarget == null ? "<none>" : (c.AppendTarget.Type + "|" + c.AppendTarget.Path));
+
+            add("template", c.Template);
+            add("hotkey", c.Hotkey);
+            add("wake_hotkey", c.WakeHotkey);
+            add("preview_hotkey", c.PreviewHotkey);
+            add("float_hotkey", c.FloatHotkey);
+            add("panel_hotkey", c.PanelHotkey);
+            add("search_hotkey", c.SearchHotkey);
+
+            add("toast_append", Bool(c.ToastAppend));
+            add("autostart", Bool(c.Autostart));
+            add("preview_w", c.PreviewW.ToString(CultureInfo.InvariantCulture));
+            add("preview_h", c.PreviewH.ToString(CultureInfo.InvariantCulture));
+            add("register_md", Bool(c.RegisterMd));
+            add("word_wrap", Bool(c.WordWrap));
+            add("md_autocomplete", Bool(c.MdAutocomplete));
+            add("draft_calc", Bool(c.DraftCalc));
+            add("tree_position", c.TreePosition);
+            add("float_alpha", c.FloatAlpha.ToString("0.###", CultureInfo.InvariantCulture));
+            add("temp_ttl_days", c.TempTtlDays.ToString(CultureInfo.InvariantCulture));
+            add("font_size", c.FontSize.ToString("0.###", CultureInfo.InvariantCulture));
+            add("software_render", Bool(c.SoftwareRender));
+            add("previewer_embed", Bool(c.PreviewerEmbed));
+            add("auto_software_render", Bool(c.AutoSoftwareRender));
+            add("theme", c.Theme);
+
+            add("journal_dir", c.JournalDir);
+            add("journal_source", c.JournalSource);
+            add("journal_naming", c.JournalNaming);
+            add("journal_body", c.JournalBody);
+            add("journal_backend", c.JournalBackend);
+
+            add("calendar_backend", c.CalendarBackend);
+            add("calendar_id", c.CalendarId);
+            add("calendar_location", c.CalendarLocation);
+            add("calendar_dir", c.CalendarDir);
+            add("calendar_link_base", c.CalendarLinkBase);
+
+            add("preview_engine", c.PreviewEngine);
+            add("preview_theme", c.PreviewTheme);
+            add("tab_color_by_kind", Bool(c.TabColorByKind));
+
+            add("window", c.HasWindowGeometry
+                ? (c.WindowX + "," + c.WindowY + "," + c.WindowWidth + "," + c.WindowHeight)
+                : "<none>");
+
+            add("backup.remote_path", QuickNoteConfig.NormalizeBackupRemotePath(c.BackupRemotePath));
+            add("backup.include_secrets", Bool(c.BackupIncludeSecrets));
+            add("backup.keep_local_copies", c.BackupKeepLocalCopies.ToString(CultureInfo.InvariantCulture));
+
+            return sb.ToString();
+        }
+
+        /// <summary>卡AB：把加密包 base64 的尾部改一个字符（长度不变 ⇒ 仍能解码，但 HMAC 必错）。</summary>
+        private static string TamperEncryptedText(string text)
+        {
+            const string marker = "\"encrypted\": \"";
+            int i = text.IndexOf(marker, StringComparison.Ordinal);
+            if (i < 0) return text;
+
+            int start = i + marker.Length;
+            int end = text.IndexOf('"', start);
+            if (end < 0) return text;
+
+            int pos = end - 6;   // 落在 HMAC 尾部
+            if (pos <= start) return text;
+
+            char[] chars = text.ToCharArray();
+            chars[pos] = chars[pos] == 'A' ? 'B' : 'A';
+            return new string(chars);
+        }
+
+        private static bool AbBytesEqual(byte[] a, byte[] b)
+        {
+            if (a == null || b == null || a.Length != b.Length) return false;
+            for (int i = 0; i < a.Length; i++)
+            {
+                if (a[i] != b[i]) return false;
+            }
+            return true;
         }
 
         /// <summary>批Z 用：一条绑定记录逐字段等值（label 传 null = 不校验）。</summary>
@@ -9475,10 +10022,12 @@ namespace QuickNote.Cs
                 }
                 ok++;
 
-                // ---- 3. filter-remote-store：≤200 + 已截断 + 深度 ≤4 ----
+                // ---- 3. filter-remote-store：本地 200 命中后远端仍跑；深度不再被 4 截断 ----
                 var bulk = new FakeFileStore { Root = "dav://bulk" };
                 for (int i = 0; i < 500; i++) bulk.AddFile(string.Empty, "bulk-" + i.ToString("000") + ".md");
+                var bulkIndex = await BuildRemoteIndexAsync(bulk, Path.Combine(tempRoot, "cache-a.json")).ConfigureAwait(true);
                 window.FileTreePane.Configure(localStore, bulk, null);
+                window.FileTreePane.RemoteNameIndex = bulkIndex;
                 window.FileTreePane.FilterText = "bulk";
                 await window.FileTreePane.ApplyFilterNowAsync().ConfigureAwait(true);
                 int bulkHits = window.FileTreePane.FilterHitCount;
@@ -9486,26 +10035,53 @@ namespace QuickNote.Cs
                 bool truncOk = bulkHits > 0 && bulkHits <= FilterHitsLimit()
                                && bulkStatus.IndexOf("已截断", StringComparison.Ordinal) >= 0;
 
+                // 本地命中到 200 上限后，远端仍被调用并追加（拆掉共用 truncated 的直接证据）
+                var localBulkFiles = new List<string>();
+                for (int i = 0; i < 250; i++) localBulkFiles.Add(Path.Combine(tempRoot, "meet-" + i.ToString("000") + ".md"));
+                LocalNameSearch.AvailableProbe = delegate { return true; };
+                LocalNameSearch.EverythingFactory = delegate(string root) { return new FakeNameSearch(localBulkFiles.ToArray()); };
+
+                var meetRemote = new FakeFileStore { Root = "dav://meet" };
+                meetRemote.AddFile(string.Empty, "meet-remote.md");
+                var meetIndex = await BuildRemoteIndexAsync(meetRemote, Path.Combine(tempRoot, "cache-b.json")).ConfigureAwait(true);
+                window.FileTreePane.Configure(localStore, meetRemote, null);
+                window.FileTreePane.RemoteNameIndex = meetIndex;
+                window.FileTreePane.FilterText = "meet";
+                await window.FileTreePane.ApplyFilterNowAsync().ConfigureAwait(true);
+                int bothHits = window.FileTreePane.FilterHitCount;
+                bool localTruncated = window.FileTreePane.LastLocalTruncated;
+                bool remoteTruncated = window.FileTreePane.LastRemoteTruncated;
+                bool remoteAppended = ResultLeafDepth(window.FileTreePane.TreeControl, "meet-remote.md") > 0;
+                bool bothOk = localTruncated && !remoteTruncated && remoteAppended
+                              && bothHits == FilterHitsLimit() + 1;
+
+                // 真实层级不受限：6 层目录下的文件必须能搜到（旧实现第 5 层起永远搜不到）
                 var deep = new FakeFileStore { Root = "dav://deep" };
-                deep.AddDir("d1/d2/d3/d4/d5");
+                deep.AddDir("d1/d2/d3/d4/d5/d6");
                 deep.AddFile("d1/d2/d3", "deep-hit.md");
-                deep.AddFile("d1/d2/d3/d4/d5", "buried-hit.md");
+                deep.AddFile("d1/d2/d3/d4/d5/d6", "buried-hit.md");
+                var deepIndex = await BuildRemoteIndexAsync(deep, Path.Combine(tempRoot, "idx-deep.json")).ConfigureAwait(true);
                 window.FileTreePane.Configure(localStore, deep, null);
+                window.FileTreePane.RemoteNameIndex = deepIndex;
                 window.FileTreePane.FilterText = "hit";
                 await window.FileTreePane.ApplyFilterNowAsync().ConfigureAwait(true);
                 bool deepFound = ResultLeafDepth(window.FileTreePane.TreeControl, "deep-hit.md") > 0;
                 bool buriedFound = ResultLeafDepth(window.FileTreePane.TreeControl, "buried-hit.md") > 0;
-                bool depthOk = deepFound && !buriedFound && deep.MaxListedDepth <= 4;
+                bool depthOk = deepFound && buriedFound && deep.MaxListedDepth >= 6;
 
-                bool remoteOk = truncOk && depthOk;
+                bool remoteOk = truncOk && bothOk && depthOk;
                 Say("UI filter-remote-store ok=" + Bool(remoteOk) + " bulk_hits=" + bulkHits
                     + " truncated=" + Bool(truncOk) + " deep_found=" + Bool(deepFound)
-                    + " buried_found=" + Bool(buriedFound) + " max_depth=" + deep.MaxListedDepth);
+                    + " buried_found=" + Bool(buriedFound) + " max_depth=" + deep.MaxListedDepth
+                    + " local_truncated=" + Bool(localTruncated) + " remote_truncated=" + Bool(remoteTruncated)
+                    + " both_hits=" + bothHits);
                 if (!remoteOk)
                 {
                     Log.Error("filter-remote-store 实际: hits=" + bulkHits + " status='" + bulkStatus + "'"
                               + " deep=" + deepFound + " buried=" + buriedFound
-                              + " maxDepth=" + deep.MaxListedDepth);
+                              + " maxDepth=" + deep.MaxListedDepth + " both=" + bothHits
+                              + " localTrunc=" + localTruncated + " remoteTrunc=" + remoteTruncated
+                              + " remoteLeaf=" + remoteAppended);
                     return ok;
                 }
                 ok++;
@@ -9739,6 +10315,622 @@ namespace QuickNote.Cs
             }
         }
 
+        // ================================================================
+        // 卡Z：远端文件名索引 + 可插拔加速层（13 条，全部离线）
+        //
+        //   remote-index-cache-roundtrip      1220 条含中文名的表存→读，条数与字段一致
+        //   remote-index-scan-concurrency     fake store 记录并发峰值 ∈ (1,4]
+        //   remote-index-local-remote-both    本地 200 上限后远端仍调用并追加
+        //   remote-index-depth-beyond-4       6 层目录下的文件能搜到
+        //   accelerator-registry-lists        注册表能列出已注册实现
+        //   accelerator-merge-dedupe          重复路径只出现一次
+        //   accelerator-result-per-call       连续两次调用各带自己的 Error/ElapsedMs
+        //   accelerator-cancel-propagates     实现抛 OCE ⇒ 调用方收到，不被吞
+        //   accelerator-default-off           缺省 / 空数组 ⇒ 启用列表为空
+        //   nas-glob-escape                   关键词里的 glob 元字符全部转义
+        //   nas-paging-bounded                limit/offset 分页且不用 -1
+        //   nas-task-cleanup                  取消/超时 stop→clean；clean 抛错不掩盖原错误
+        //   nas-path-root-mapped              根外路径丢弃、相对路径正确
+        //   nas-api-base-required             缺 nas_api_base 不产出该层；401 报可行动错、不回落
+        //   diary-template-independent        日记用 diary_template 骨架，不受追加模板影响
+        // ================================================================
+        private static async Task<int> RunCardZStepsAsync(EditorWindow window)
+        {
+            int ok = 0;
+            string tempRoot = Path.Combine(Path.GetTempPath(), "qn-z-" + Guid.NewGuid().ToString("N"));
+
+            Func<bool> savedProbe = LocalNameSearch.AvailableProbe;
+            Func<string, ILocalNameSearch> savedEverything = LocalNameSearch.EverythingFactory;
+            Func<string, ILocalNameSearch> savedEnumeration = LocalNameSearch.EnumerationFactory;
+
+            try
+            {
+                Directory.CreateDirectory(tempRoot);
+                window.FileTreePane.SuppressPrompts = true;
+                var localStore = new FileStore.FileStoreFactory().CreateLocal(tempRoot);
+
+                // ---- 1. remote-index-cache-roundtrip ----
+                var flat = new FakeFileStore { Root = "dav://roundtrip" };
+                for (int i = 0; i < 1220; i++)
+                {
+                    string name = i % 4 == 0
+                        ? "笔记-" + i.ToString("0000") + ".md"
+                        : "note-" + i.ToString("0000") + ".md";
+                    flat.AddFile(string.Empty, name);
+                }
+
+                string roundtripPath = Path.Combine(tempRoot, "roundtrip.json");
+                var indexA = new WebDavNameIndex(flat, flat.Root, roundtripPath, TimeSpan.FromMinutes(10), 20000);
+                await indexA.RefreshAsync(CancellationToken.None).ConfigureAwait(true);
+
+                var indexB = new WebDavNameIndex(flat, flat.Root, roundtripPath, TimeSpan.FromMinutes(10), 20000);
+                string cacheError;
+                bool loaded = indexB.TryLoadCache(out cacheError);
+
+                IReadOnlyList<NameIndexHit> sampleA = indexA.Search("笔记-0000", 1);
+                IReadOnlyList<NameIndexHit> sampleB = indexB.Search("笔记-0000", 1);
+                bool roundtripOk = indexA.Count == 1220 && loaded && indexB.Count == indexA.Count
+                                   && sampleA.Count == 1 && sampleB.Count == 1
+                                   && string.Equals(sampleA[0].Path, sampleB[0].Path, StringComparison.Ordinal)
+                                   && string.Equals(sampleA[0].Name, sampleB[0].Name, StringComparison.Ordinal)
+                                   && !sampleB[0].IsDirectory
+                                   && sampleB[0].Name.IndexOf("笔记", StringComparison.Ordinal) >= 0;
+                Say("UI remote-index-cache-roundtrip ok=" + Bool(roundtripOk) + " count=" + indexA.Count
+                    + " loaded=" + Bool(loaded) + " count_after_load=" + indexB.Count
+                    + " sample=" + (sampleB.Count > 0 ? sampleB[0].Name : "<none>"));
+                if (!roundtripOk)
+                {
+                    Log.Error("remote-index-cache-roundtrip 实际: a=" + indexA.Count + " b=" + indexB.Count
+                              + " loaded=" + loaded + " err=" + (cacheError ?? "") + " sampleA=" + sampleA.Count);
+                    return ok;
+                }
+                ok++;
+
+                // ---- 2. remote-index-scan-concurrency ----
+                var wide = new FakeFileStore { Root = "dav://wide", DelayMs = 40 };
+                for (int i = 0; i < 12; i++)
+                {
+                    wide.AddDir("dir" + i.ToString("00"));
+                    wide.AddFile("dir" + i.ToString("00"), "f" + i.ToString("00") + ".md");
+                }
+
+                var wideIndex = new WebDavNameIndex(wide, wide.Root, Path.Combine(tempRoot, "wide.json"));
+                RemoteIndexScanStats wideStats = await wideIndex.RefreshAsync(CancellationToken.None).ConfigureAwait(true);
+                bool concOk = wide.PeakConcurrency > 1 && wide.PeakConcurrency <= 4
+                              && wideStats.PeakConcurrency <= 4
+                              && wide.ListCalls >= 13;
+                Say("UI remote-index-scan-concurrency ok=" + Bool(concOk)
+                    + " peak=" + wide.PeakConcurrency + " stats_peak=" + wideStats.PeakConcurrency
+                    + " list_calls=" + wide.ListCalls);
+                if (!concOk)
+                {
+                    Log.Error("remote-index-scan-concurrency 实际: peak=" + wide.PeakConcurrency
+                              + " calls=" + wide.ListCalls);
+                    return ok;
+                }
+                ok++;
+
+                // ---- 3. remote-index-local-remote-both ----
+                var localFiles = new List<string>();
+                for (int i = 0; i < 250; i++) localFiles.Add(Path.Combine(tempRoot, "both-" + i.ToString("000") + ".md"));
+                LocalNameSearch.AvailableProbe = delegate { return true; };
+                LocalNameSearch.EverythingFactory = delegate(string root) { return new FakeNameSearch(localFiles.ToArray()); };
+
+                var bothRemote = new FakeFileStore { Root = "dav://both" };
+                bothRemote.AddFile(string.Empty, "both-remote.md");
+                var bothIndex = await BuildRemoteIndexAsync(bothRemote, Path.Combine(tempRoot, "cache-c.json")).ConfigureAwait(true);
+
+                window.FileTreePane.Configure(localStore, bothRemote, null);
+                window.FileTreePane.RemoteNameIndex = bothIndex;
+                window.FileTreePane.FilterText = "both";
+                await window.FileTreePane.ApplyFilterNowAsync().ConfigureAwait(true);
+
+                int bothHits = window.FileTreePane.FilterHitCount;
+                bool bothRemoteLeaf = ResultLeafDepth(window.FileTreePane.TreeControl, "both-remote.md") > 0;
+                bool bothOk = window.FileTreePane.LastLocalTruncated
+                              && !window.FileTreePane.LastRemoteTruncated
+                              && bothHits == FilterHitsLimit() + 1
+                              && bothRemoteLeaf
+                              && bothRemote.ListCalls > 0;
+                Say("UI remote-index-local-remote-both ok=" + Bool(bothOk) + " hits=" + bothHits
+                    + " local_truncated=" + Bool(window.FileTreePane.LastLocalTruncated)
+                    + " remote_leaf=" + Bool(bothRemoteLeaf)
+                    + " remote_calls=" + bothRemote.ListCalls);
+                if (!bothOk)
+                {
+                    Log.Error("remote-index-local-remote-both 实际: hits=" + bothHits
+                              + " localTrunc=" + window.FileTreePane.LastLocalTruncated
+                              + " leaf=" + bothRemoteLeaf + " calls=" + bothRemote.ListCalls);
+                    return ok;
+                }
+                ok++;
+
+                // ---- 4. remote-index-depth-beyond-4 ----
+                var depthStore = new FakeFileStore { Root = "dav://depth6" };
+                depthStore.AddDir("d1/d2/d3/d4/d5/d6");
+                depthStore.AddFile("d1/d2/d3/d4/d5/d6", "buried-6.md");
+                var depthIndex = await BuildRemoteIndexAsync(depthStore, Path.Combine(tempRoot, "depth6.json")).ConfigureAwait(true);
+
+                window.FileTreePane.Configure(localStore, depthStore, null);
+                window.FileTreePane.RemoteNameIndex = depthIndex;
+                window.FileTreePane.FilterText = "buried";
+                await window.FileTreePane.ApplyFilterNowAsync().ConfigureAwait(true);
+
+                bool buried6 = ResultLeafDepth(window.FileTreePane.TreeControl, "buried-6.md") > 0;
+                bool depthOk = buried6 && depthStore.MaxListedDepth >= 6;
+                Say("UI remote-index-depth-beyond-4 ok=" + Bool(depthOk) + " found=" + Bool(buried6)
+                    + " max_listed_depth=" + depthStore.MaxListedDepth);
+                if (!depthOk)
+                {
+                    Log.Error("remote-index-depth-beyond-4 实际: found=" + buried6
+                              + " maxDepth=" + depthStore.MaxListedDepth);
+                    return ok;
+                }
+                ok++;
+
+                // ---- 5. accelerator-registry-lists ----
+                IReadOnlyList<IRemoteNameSearch> registered = AcceleratorRegistry.All;
+                IRemoteNameSearch nas = AcceleratorRegistry.Find("nas-filestation");
+                bool registryOk = registered.Count >= 1 && nas != null
+                                  && !string.IsNullOrEmpty(nas.DisplayName)
+                                  && !string.IsNullOrEmpty(nas.Describe)
+                                  && ReferenceEquals(nas, AcceleratorRegistry.Find("nas-filestation"));
+                Say("UI accelerator-registry-lists ok=" + Bool(registryOk) + " count=" + registered.Count
+                    + " has_nas=" + Bool(nas != null));
+                if (!registryOk)
+                {
+                    Log.Error("accelerator-registry-lists 实际: count=" + registered.Count + " nas=" + (nas == null));
+                    return ok;
+                }
+                ok++;
+
+                // ---- 6. accelerator-merge-dedupe ----
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "folder/a.md" };
+                IReadOnlyList<RemoteNameHit> merged = AcceleratorRegistry.Dedupe(new[]
+                {
+                    new RemoteNameHit("folder/a.md", false, "fake"),
+                    new RemoteNameHit("/folder/b.md", false, "fake"),
+                    new RemoteNameHit("folder\\b.md", false, "fake"),
+                    new RemoteNameHit(string.Empty, false, "fake")
+                }, seen);
+                bool mergeOk = merged.Count == 1 && merged[0].RelativePath == "folder/b.md";
+                Say("UI accelerator-merge-dedupe ok=" + Bool(mergeOk) + " merged=" + merged.Count);
+                if (!mergeOk)
+                {
+                    Log.Error("accelerator-merge-dedupe 实际: merged=" + merged.Count);
+                    return ok;
+                }
+                ok++;
+
+                // ---- 7. accelerator-result-per-call ----
+                var perCall = new FakeAccelerator("fake-percall");
+                perCall.Handler = delegate(string keyword)
+                {
+                    return string.Equals(keyword, "one", StringComparison.Ordinal)
+                        ? new RemoteNameSearchResult(new[] { new RemoteNameHit("one.md", false, "fake-percall") }, true, "E1", 11)
+                        : new RemoteNameSearchResult(new RemoteNameHit[0], false, "E2", 22);
+                };
+                RemoteNameSearchResult first = await perCall.SearchAsync(string.Empty, "one", 10, CancellationToken.None).ConfigureAwait(true);
+                RemoteNameSearchResult second = await perCall.SearchAsync(string.Empty, "two", 10, CancellationToken.None).ConfigureAwait(true);
+                bool perCallOk = first.Error == "E1" && first.ElapsedMs == 11 && first.Hits.Length == 1
+                                 && second.Error == "E2" && second.ElapsedMs == 22 && second.Hits.Length == 0
+                                 && first.Error == "E1";     // 第二次调用不得覆盖第一次的返回值
+                Say("UI accelerator-result-per-call ok=" + Bool(perCallOk)
+                    + " first=" + first.Error + "/" + first.ElapsedMs
+                    + " second=" + second.Error + "/" + second.ElapsedMs);
+                if (!perCallOk)
+                {
+                    Log.Error("accelerator-result-per-call 实际: first=" + first.Error + "/" + first.ElapsedMs
+                              + " second=" + second.Error + "/" + second.ElapsedMs);
+                    return ok;
+                }
+                ok++;
+
+                // ---- 8. accelerator-cancel-propagates ----
+                var cancelLayer = new FakeAccelerator("fake-cancel") { ThrowCancel = true };
+                bool cancelOk = false;
+                try
+                {
+                    await AcceleratorRegistry.RunLayerAsync(cancelLayer, string.Empty, "x", 10, 1000, CancellationToken.None)
+                        .ConfigureAwait(true);
+                }
+                catch (OperationCanceledException)
+                {
+                    cancelOk = true;
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("accelerator-cancel-propagates：得到的是普通异常：" + ex.GetType().Name);
+                }
+                Say("UI accelerator-cancel-propagates ok=" + Bool(cancelOk));
+                if (!cancelOk)
+                {
+                    Log.Error("accelerator-cancel-propagates 实际：OCE 没有传到调用方");
+                    return ok;
+                }
+                ok++;
+
+                // ---- 9. accelerator-default-off ----
+                RemoteSearchOptions noNode = RemoteSearchOptions.Parse("{}");
+                RemoteSearchOptions emptyArray = RemoteSearchOptions.Parse("{\"remote_search\":{\"accelerators\":[]}}");
+                RemoteSearchOptions unknownId = RemoteSearchOptions.Parse("{\"remote_search\":{\"accelerators\":[\"no-such-layer\"]}}");
+                bool offOk = noNode.Accelerators.Length == 0 && emptyArray.Accelerators.Length == 0
+                             && AcceleratorRegistry.Enabled(noNode).Count == 0
+                             && AcceleratorRegistry.Enabled(emptyArray).Count == 0
+                             && AcceleratorRegistry.Enabled(unknownId).Count == 0
+                             && noNode.PerLayerTimeoutMs == 3000
+                             && noNode.IndexTtlMinutes == 10;
+                Say("UI accelerator-default-off ok=" + Bool(offOk) + " missing=" + noNode.Accelerators.Length
+                    + " empty=" + emptyArray.Accelerators.Length
+                    + " enabled=" + AcceleratorRegistry.Enabled(noNode).Count);
+                if (!offOk)
+                {
+                    Log.Error("accelerator-default-off 实际: missing=" + noNode.Accelerators.Length
+                              + " empty=" + emptyArray.Accelerators.Length
+                              + " enabled=" + AcceleratorRegistry.Enabled(noNode).Count);
+                    return ok;
+                }
+                ok++;
+
+                // ---- 10. nas-glob-escape ----
+                var globTransport = new FakeSynologyTransport();
+                globTransport.GetHandler = delegate { return SynologyApiInfoJson(); };
+                globTransport.PostHandler = delegate(string body)
+                {
+                    string method = FormValue(body, "method");
+                    if (method == "login") return "{\"success\":true,\"data\":{\"sid\":\"S1\"}}";
+                    if (method == "start") return "{\"success\":true,\"data\":{\"taskid\":\"T1\"}}";
+                    if (method == "list") return "{\"success\":true,\"data\":{\"finished\":true,\"total\":0,\"files\":[]}}";
+                    return "{\"success\":true}";
+                };
+                var globSearch = new SynologyFileStationSearch("http://nas.local", "/video", "u", "p", globTransport, 2000);
+
+                string[] probes = { "a*.md", "x,y", "[1]" };
+                bool globOk = true;
+                var patterns = new List<string>();
+                for (int i = 0; i < probes.Length; i++)
+                {
+                    await globSearch.SearchAsync(string.Empty, probes[i], 20, CancellationToken.None).ConfigureAwait(true);
+                    string pattern = LastStartPattern(globTransport);
+                    patterns.Add(pattern ?? "<none>");
+                    if (!PatternIsFullyEscaped(pattern)) globOk = false;
+                }
+                Say("UI nas-glob-escape ok=" + Bool(globOk) + " p1=" + (patterns.Count > 0 ? patterns[0] : "")
+                    + " p2=" + (patterns.Count > 1 ? patterns[1] : "")
+                    + " p3=" + (patterns.Count > 2 ? patterns[2] : ""));
+                if (!globOk)
+                {
+                    Log.Error("nas-glob-escape 实际: " + string.Join(" | ", patterns.ToArray()));
+                    return ok;
+                }
+                ok++;
+
+                // ---- 11. nas-paging-bounded ----
+                var pageTransport = new FakeSynologyTransport();
+                pageTransport.GetHandler = delegate { return SynologyApiInfoJson(); };
+                pageTransport.PostHandler = delegate(string body)
+                {
+                    string method = FormValue(body, "method");
+                    if (method == "login") return "{\"success\":true,\"data\":{\"sid\":\"S1\"}}";
+                    if (method == "start") return "{\"success\":true,\"data\":{\"taskid\":\"T2\"}}";
+                    if (method == "list") return SynologyListPageJson(body, 250, "/video/f");
+                    return "{\"success\":true}";
+                };
+                var pageSearch = new SynologyFileStationSearch("http://nas.local", "/video", "u", "p", pageTransport, 3000);
+                RemoteNameSearchResult paged = await pageSearch.SearchAsync(string.Empty, "f", 200, CancellationToken.None)
+                    .ConfigureAwait(true);
+                bool pagingOk = paged.Hits.Length == 200 && pageTransport.ListCount > 1
+                                && !pageTransport.SawLimitMinusOne
+                                && pageTransport.ListLimits.TrueForAll(delegate(int v) { return v > 0; });
+                Say("UI nas-paging-bounded ok=" + Bool(pagingOk) + " hits=" + paged.Hits.Length
+                    + " list_calls=" + pageTransport.ListCount
+                    + " minus_one=" + Bool(pageTransport.SawLimitMinusOne)
+                    + " limits=" + string.Join(",", pageTransport.ListLimits.ConvertAll(delegate(int v) { return v.ToString(); }).ToArray()));
+                if (!pagingOk)
+                {
+                    Log.Error("nas-paging-bounded 实际: hits=" + paged.Hits.Length
+                              + " calls=" + pageTransport.ListCount + " minusOne=" + pageTransport.SawLimitMinusOne);
+                    return ok;
+                }
+                ok++;
+
+                // ---- 12. nas-task-cleanup ----
+                var slowTransport = new FakeSynologyTransport { ListDelayMs = 800 };
+                slowTransport.GetHandler = delegate { return SynologyApiInfoJson(); };
+                slowTransport.PostHandler = delegate(string body)
+                {
+                    string method = FormValue(body, "method");
+                    if (method == "login") return "{\"success\":true,\"data\":{\"sid\":\"S1\"}}";
+                    if (method == "start") return "{\"success\":true,\"data\":{\"taskid\":\"T3\"}}";
+                    if (method == "list") return "{\"success\":true,\"data\":{\"finished\":false,\"total\":1,\"files\":[]}}";
+                    return "{\"success\":true}";
+                };
+                var slowSearch = new SynologyFileStationSearch("http://nas.local", "/video", "u", "p", slowTransport, 120);
+                RemoteNameSearchResult timedOut = await slowSearch.SearchAsync(string.Empty, "x", 10, CancellationToken.None)
+                    .ConfigureAwait(true);
+
+                var brokenCleanTransport = new FakeSynologyTransport { ListDelayMs = 800, CleanThrows = true };
+                brokenCleanTransport.GetHandler = delegate { return SynologyApiInfoJson(); };
+                brokenCleanTransport.PostHandler = delegate(string body)
+                {
+                    string method = FormValue(body, "method");
+                    if (method == "login") return "{\"success\":true,\"data\":{\"sid\":\"S1\"}}";
+                    if (method == "start") return "{\"success\":true,\"data\":{\"taskid\":\"T4\"}}";
+                    if (method == "list") return "{\"success\":true,\"data\":{\"finished\":false,\"total\":1,\"files\":[]}}";
+                    return "{\"success\":true}";
+                };
+                var brokenCleanSearch = new SynologyFileStationSearch("http://nas.local", "/video", "u", "p", brokenCleanTransport, 120);
+                RemoteNameSearchResult cleanFailed = await brokenCleanSearch.SearchAsync(string.Empty, "x", 10, CancellationToken.None)
+                    .ConfigureAwait(true);
+
+                bool cleanupOk = slowTransport.StopCount == 1 && slowTransport.CleanCount == 1
+                                 && timedOut.Error != null && timedOut.Error.IndexOf("超时", StringComparison.Ordinal) >= 0
+                                 && brokenCleanTransport.CleanCount == 1
+                                 && cleanFailed.Error != null
+                                 && cleanFailed.Error.IndexOf("超时", StringComparison.Ordinal) >= 0;
+                Say("UI nas-task-cleanup ok=" + Bool(cleanupOk)
+                    + " stop=" + slowTransport.StopCount + " clean=" + slowTransport.CleanCount
+                    + " err='" + (timedOut.Error ?? "") + "' clean_err_kept="
+                    + Bool(cleanFailed.Error != null && cleanFailed.Error.IndexOf("超时", StringComparison.Ordinal) >= 0));
+                if (!cleanupOk)
+                {
+                    Log.Error("nas-task-cleanup 实际: stop=" + slowTransport.StopCount
+                              + " clean=" + slowTransport.CleanCount + " err=" + (timedOut.Error ?? "")
+                              + " brokenClean=" + brokenCleanTransport.CleanCount + "/" + (cleanFailed.Error ?? ""));
+                    return ok;
+                }
+                ok++;
+
+                // ---- 13. nas-path-root-mapped ----
+                var mapTransport = new FakeSynologyTransport();
+                mapTransport.GetHandler = delegate { return SynologyApiInfoJson(); };
+                mapTransport.PostHandler = delegate(string body)
+                {
+                    string method = FormValue(body, "method");
+                    if (method == "login") return "{\"success\":true,\"data\":{\"sid\":\"S1\"}}";
+                    if (method == "start") return "{\"success\":true,\"data\":{\"taskid\":\"T5\"}}";
+                    if (method == "list")
+                    {
+                        return "{\"success\":true,\"data\":{\"finished\":true,\"total\":2,\"files\":["
+                               + "{\"path\":\"/video/a.md\",\"name\":\"a.md\",\"isdir\":false},"
+                               + "{\"path\":\"/other/b.md\",\"name\":\"b.md\",\"isdir\":false}]}}";
+                    }
+                    return "{\"success\":true}";
+                };
+                var mapSearch = new SynologyFileStationSearch("http://nas.local", "/video", "u", "p", mapTransport, 2000);
+                RemoteNameSearchResult mapped = await mapSearch.SearchAsync(string.Empty, "md", 10, CancellationToken.None)
+                    .ConfigureAwait(true);
+                bool mapOk = mapped.Hits.Length == 1
+                             && string.Equals(mapped.Hits[0].RelativePath, "a.md", StringComparison.Ordinal)
+                             && !mapped.Hits[0].IsDirectory;
+                Say("UI nas-path-root-mapped ok=" + Bool(mapOk) + " hits=" + mapped.Hits.Length
+                    + " path=" + (mapped.Hits.Length > 0 ? mapped.Hits[0].RelativePath : "<none>"));
+                if (!mapOk)
+                {
+                    Log.Error("nas-path-root-mapped 实际: hits=" + mapped.Hits.Length
+                              + " path=" + (mapped.Hits.Length > 0 ? mapped.Hits[0].RelativePath : "<none>"));
+                    return ok;
+                }
+                ok++;
+
+                // ---- 14. nas-api-base-required ----
+                //   (a) 没填 nas_api_base ⇒ 该层不产出（count=0），且日志有「未配置」；
+                //   (b) 填了看似合法的 base 但入口是 WebDAV 监听器（401）⇒ Error 必须点名 WebDAV，
+                //       且**没有**回落到 entry.cgi 继续发请求（list = 0、任何 POST = 0）。
+                bool apiBaseOk = false;
+                string apiBaseDetail = "<none>";
+                try
+                {
+                    long logOffset = LogLength();
+                    RemoteSearchOptions noBase = RemoteSearchOptions.Parse(
+                        "{\"remote_search\":{\"accelerators\":[\"nas-filestation\"]}}");
+                    IReadOnlyList<IRemoteNameSearch> noBaseLayers = AcceleratorRegistry.Enabled(noBase);
+                    string logTail = LogSince(logOffset);
+                    bool warned = logTail.IndexOf("未配置 nas_api_base", StringComparison.Ordinal) >= 0;
+
+                    var unauthorized = new FakeSynologyTransport();
+                    unauthorized.GetHandler = delegate
+                    {
+                        throw new WebException("远程服务器返回错误: (401) 未经授权。", WebExceptionStatus.ProtocolError);
+                    };
+                    SynologyFileStationSearch unauthLayer = SynologyFileStationSearch.Create(
+                        "http://sirenyp.cn:63505", string.Empty, "u", "p", unauthorized, 2000);
+                    RemoteNameSearchResult unauth = unauthLayer == null
+                        ? null
+                        : await unauthLayer.SearchAsync(string.Empty, "a", 10, CancellationToken.None).ConfigureAwait(true);
+
+                    bool invalidBaseRejected = SynologyFileStationSearch.Create("not-a-url", string.Empty, "u", "p") == null;
+                    bool actionable = unauth != null && !string.IsNullOrEmpty(unauth.Error)
+                                      && unauth.Error.IndexOf("WebDAV", StringComparison.Ordinal) >= 0;
+
+                    // 写回路径：nas_api_base 必须真的落到配置里并能读回来（只加文本框不接读写 = 重启丢值）
+                    string baseCfgPath = Path.Combine(tempRoot, "cfg-nas-api-base.json");
+                    File.WriteAllText(baseCfgPath, "{\n  \"local_root\": \"x\"\n}\n", new UTF8Encoding(false));
+                    bool savedBase = RemoteSearchOptions.SaveAccelerators(new[] { "nas-filestation" },
+                                                                         "http://192.168.0.13:5000", baseCfgPath);
+                    RemoteSearchOptions reread = RemoteSearchOptions.Load(baseCfgPath);
+                    bool baseRoundtrip = savedBase
+                                         && string.Equals(reread.NasApiBase, "http://192.168.0.13:5000",
+                                                          StringComparison.Ordinal)
+                                         && reread.Accelerators.Length == 1;
+
+                    apiBaseOk = noBaseLayers.Count == 0 && warned && invalidBaseRejected && actionable && baseRoundtrip
+                                && unauthorized.ListCount == 0 && unauthorized.PostBodies.Count == 0;
+                    apiBaseDetail = "layers=" + noBaseLayers.Count + " warned=" + Bool(warned)
+                                    + " invalid_rejected=" + Bool(invalidBaseRejected)
+                                    + " saved=" + Bool(savedBase) + " roundtrip=" + Bool(baseRoundtrip)
+                                    + " error='" + (unauth == null ? "<null>" : (unauth.Error ?? "")) + "'"
+                                    + " list_calls=" + unauthorized.ListCount
+                                    + " post_calls=" + unauthorized.PostBodies.Count;
+                    Say("UI nas-api-base-required ok=" + Bool(apiBaseOk) + " " + apiBaseDetail);
+                    if (!apiBaseOk) Log.Error("nas-api-base-required 实际：" + apiBaseDetail);
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("nas-api-base-required 异常：" + ex);
+                    Say("UI nas-api-base-required ok=False ex=" + ex.GetType().Name);
+                }
+                if (!apiBaseOk) return ok;
+                ok++;
+
+                // ---- 15. diary-template-independent ----
+                //   diary_template 未配置 ⇒ 首行是日记骨架（# + 日期），且不含追加模板的任何特征；
+                //   同时把 template（追加模板）改成带标记的串，日记内容不受影响。
+                bool diaryTplOk = false;
+                string diaryTplDetail = "<none>";
+                try
+                {
+                    string tplRoot = Path.Combine(tempRoot, "diary-template-root");
+                    string tplConfigPath = Path.Combine(tempRoot, "cfg-diary-template.json");
+                    File.WriteAllText(tplConfigPath,
+                        "{\n  \"local_root\": " + JsonLiteral(tplRoot) + ",\n"
+                        + "  \"journal_dir\": \"journal\",\n"
+                        + "  \"template\": \"────────── %date% ──────────\\n> 追加模板标记 %content%\\n\"\n"
+                        + "}\n", new UTF8Encoding(false));
+
+                    QuickNoteConfig tplCfg = QuickNoteConfig.LoadFrom(tplConfigPath);
+                    DateTime tplDay = DateTime.ParseExact("2026-11-28", "yyyy-MM-dd", CultureInfo.InvariantCulture);
+                    DailyNoteResult tplNote = await DailyNoteService.EnsureForConfigAsync(tplCfg, tplDay)
+                                                                    .ConfigureAwait(true);
+                    string tplFile = Path.Combine(tplRoot, "journal", "2026-11-28.md");
+                    string tplText = File.Exists(tplFile) ? File.ReadAllText(tplFile) : string.Empty;
+                    string firstLine = tplText.Length == 0 ? string.Empty : tplText.Split('\n')[0].TrimEnd('\r');
+
+                    diaryTplOk = tplNote != null && tplNote.Created
+                                 && firstLine.StartsWith("# ", StringComparison.Ordinal)
+                                 && firstLine.IndexOf("2026-11-28", StringComparison.Ordinal) >= 0
+                                 && tplText.IndexOf("## 今天", StringComparison.Ordinal) >= 0
+                                 && tplText.IndexOf("追加模板标记", StringComparison.Ordinal) < 0
+                                 && tplText.IndexOf("> ", StringComparison.Ordinal) < 0
+                                 && tplText.IndexOf("- 来源：", StringComparison.Ordinal) < 0
+                                 && string.Equals(tplCfg.DiaryTemplate, AppendService.DefaultDiaryTemplate,
+                                                  StringComparison.Ordinal)
+                                 && Array.IndexOf(QuickNoteConfig.ExtraFieldKeys, "diary_template") >= 0;
+                    diaryTplDetail = "created=" + Bool(tplNote != null && tplNote.Created)
+                                     + " first='" + firstLine + "'"
+                                     + " append_marker=" + Bool(tplText.IndexOf("追加模板标记", StringComparison.Ordinal) >= 0)
+                                     + " quote_block=" + Bool(tplText.IndexOf("> ", StringComparison.Ordinal) >= 0)
+                                     + " registered=" + Bool(Array.IndexOf(QuickNoteConfig.ExtraFieldKeys, "diary_template") >= 0);
+                    Say("UI diary-template-independent ok=" + Bool(diaryTplOk) + " " + diaryTplDetail);
+                    if (!diaryTplOk) Log.Error("diary-template-independent 实际：" + diaryTplDetail + "\n" + tplText);
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("diary-template-independent 异常：" + ex);
+                    Say("UI diary-template-independent ok=False ex=" + ex.GetType().Name);
+                }
+                if (!diaryTplOk) return ok;
+                ok++;
+
+                return ok;
+            }
+            catch (Exception ex)
+            {
+                Log.Error("卡Z selftest 异常：" + ex);
+                return ok;
+            }
+            finally
+            {
+                LocalNameSearch.AvailableProbe = savedProbe;
+                LocalNameSearch.EverythingFactory = savedEverything;
+                LocalNameSearch.EnumerationFactory = savedEnumeration;
+
+                try { window.FileTreePane.ResetFilter(); } catch { }
+
+                try
+                {
+                    if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true);
+                }
+                catch (Exception ex)
+                {
+                    Log.Warn("卡Z selftest：清理临时目录失败：" + ex.Message);
+                }
+            }
+        }
+
+        private static async Task<WebDavNameIndex> BuildRemoteIndexAsync(FakeFileStore store, string cachePath)
+        {
+            var index = new WebDavNameIndex(store, store.Root, cachePath, TimeSpan.FromMinutes(10), 20000);
+            await index.RefreshAsync(CancellationToken.None).ConfigureAwait(false);
+            return index;
+        }
+
+        private static string SynologyApiInfoJson()
+        {
+            return "{\"success\":true,\"data\":{"
+                   + "\"SYNO.FileStation.Search\":{\"path\":\"entry.cgi\",\"minVersion\":2,\"maxVersion\":2,\"requestFormat\":\"FORM\"},"
+                   + "\"SYNO.FileStation.List\":{\"path\":\"entry.cgi\",\"minVersion\":2,\"maxVersion\":2,\"requestFormat\":\"FORM\"},"
+                   + "\"SYNO.API.Auth\":{\"path\":\"auth.cgi\",\"minVersion\":3,\"maxVersion\":3,\"requestFormat\":\"FORM\"}}}";
+        }
+
+        /// <summary>form-encoded body 里取一个键（fake 传输用）。</summary>
+        private static string FormValue(string body, string key)
+        {
+            if (string.IsNullOrEmpty(body)) return string.Empty;
+            foreach (string pair in body.Split('&'))
+            {
+                int eq = pair.IndexOf('=');
+                if (eq <= 0) continue;
+                if (!string.Equals(Uri.UnescapeDataString(pair.Substring(0, eq)), key, StringComparison.Ordinal)) continue;
+                return Uri.UnescapeDataString(pair.Substring(eq + 1));
+            }
+            return string.Empty;
+        }
+
+        private static string LastStartPattern(FakeSynologyTransport transport)
+        {
+            if (transport == null) return null;
+            for (int i = transport.PostBodies.Count - 1; i >= 0; i--)
+            {
+                string body = transport.PostBodies[i];
+                if (FormValue(body, "method") != "start") continue;
+                return FormValue(body, "pattern");
+            }
+            return null;
+        }
+
+        /// <summary>pattern 去掉首尾补的 * 后，是否所有 glob 元字符都被反斜杠转义。</summary>
+        private static bool PatternIsFullyEscaped(string pattern)
+        {
+            if (string.IsNullOrEmpty(pattern)) return false;
+            string body = pattern;
+            if (body.Length > 0 && body[0] == '*') body = body.Substring(1);
+            if (body.Length > 0 && body[body.Length - 1] == '*') body = body.Substring(0, body.Length - 1);
+
+            bool escape = false;
+            foreach (char c in body)
+            {
+                if (escape) { escape = false; continue; }
+                if (c == '\\') { escape = true; continue; }
+                if (c == '*' || c == '?' || c == ',' || c == '[' || c == ']') return false;
+            }
+            return true;
+        }
+
+        /// <summary>造一页 Search.list 响应：total 固定，按 offset/limit 返回切片。</summary>
+        private static string SynologyListPageJson(string body, int total, string pathPrefix)
+        {
+            int offset, limit;
+            int.TryParse(FormValue(body, "offset"), NumberStyles.Integer, CultureInfo.InvariantCulture, out offset);
+            int.TryParse(FormValue(body, "limit"), NumberStyles.Integer, CultureInfo.InvariantCulture, out limit);
+            if (limit <= 0) limit = 100;
+            if (offset < 0) offset = 0;
+
+            int count = Math.Min(limit, Math.Max(0, total - offset));
+            var sb = new StringBuilder();
+            sb.Append("{\"success\":true,\"data\":{\"finished\":")
+              .Append(offset + count >= total ? "true" : "false")
+              .Append(",\"total\":").Append(total).Append(",\"files\":[");
+            for (int i = 0; i < count; i++)
+            {
+                if (i > 0) sb.Append(',');
+                sb.Append("{\"path\":\"").Append(pathPrefix).Append(offset + i)
+                  .Append(".md\",\"name\":\"f").Append(offset + i).Append(".md\",\"isdir\":false}");
+            }
+            sb.Append("]}");
+            return sb.ToString();
+        }
+
         /// <summary>假 Everything 后端：给一串绝对路径，按文件名过滤；可延时（验竞态）。</summary>
         private sealed class FakeNameSearch : ILocalNameSearch
         {
@@ -9764,6 +10956,78 @@ namespace QuickNote.Cs
             }
         }
 
+        /// <summary>假加速层：返回/抛错完全由 Handler 决定（验契约用）。</summary>
+        private sealed class FakeAccelerator : IRemoteNameSearch
+        {
+            public FakeAccelerator(string id) { Id = id; }
+
+            public string Id { get; private set; }
+            public string DisplayName { get { return "假加速层 " + Id; } }
+            public string Describe { get { return "selftest 用"; } }
+            public Func<string, RemoteNameSearchResult> Handler { get; set; }
+            public bool ThrowCancel { get; set; }
+
+            public Task<RemoteNameSearchResult> SearchAsync(string root, string keyword, int limit, CancellationToken ct)
+            {
+                if (ThrowCancel) throw new OperationCanceledException();
+                RemoteNameSearchResult result = Handler == null
+                    ? new RemoteNameSearchResult(new RemoteNameHit[0], true, null, 0)
+                    : Handler(keyword);
+                return Task.FromResult(result);
+            }
+        }
+
+        /// <summary>假群晖传输：记录 GET/POST 原文、方法计数与分页参数，不发真网络。</summary>
+        private sealed class FakeSynologyTransport : ISynologyTransport
+        {
+            public readonly List<string> PostBodies = new List<string>();
+            public readonly List<int> ListLimits = new List<int>();
+
+            public Func<Uri, string> GetHandler;
+            public Func<string, string> PostHandler;
+            public int ListDelayMs;
+            public bool CleanThrows;
+
+            public int ListCount;
+            public int StopCount;
+            public int CleanCount;
+            public bool SawLimitMinusOne;
+
+            public Task<string> GetAsync(Uri uri, CancellationToken ct)
+            {
+                ct.ThrowIfCancellationRequested();
+                string json = GetHandler == null ? "{}" : GetHandler(uri);
+                return Task.FromResult(json);
+            }
+
+            public async Task<string> PostAsync(Uri uri, string body, bool jsonBody, CancellationToken ct)
+            {
+                PostBodies.Add(body ?? string.Empty);
+                string method = FormValue(body, "method");
+
+                if (method == "list")
+                {
+                    ListCount++;
+                    int limit;
+                    if (int.TryParse(FormValue(body, "limit"), NumberStyles.Integer, CultureInfo.InvariantCulture, out limit))
+                    {
+                        ListLimits.Add(limit);
+                        if (limit == -1) SawLimitMinusOne = true;
+                    }
+                    if (ListDelayMs > 0) await Task.Delay(ListDelayMs, ct).ConfigureAwait(false);
+                }
+                else if (method == "stop") StopCount++;
+                else if (method == "clean")
+                {
+                    CleanCount++;
+                    if (CleanThrows) throw new InvalidOperationException("clean 失败（selftest）");
+                }
+
+                ct.ThrowIfCancellationRequested();
+                return PostHandler == null ? "{}" : PostHandler(body);
+            }
+        }
+
         /// <summary>内存版 IFileStore：按目录给出条目，顺带记录「最深列到第几层」。</summary>
         private sealed class FakeFileStore : FileStore.IFileStore
         {
@@ -9772,6 +11036,15 @@ namespace QuickNote.Cs
 
             public string Root { get; set; }
             public int MaxListedDepth { get; private set; }
+
+            /// <summary>每次 ListAsync 的固定延时（验并发峰值用；0 = 立即返回）。</summary>
+            public int DelayMs { get; set; }
+
+            public int ListCalls { get; private set; }
+            public int PeakConcurrency { get { return _peak; } }
+
+            private int _active;
+            private int _peak;
 
             public void AddDir(string path)
             {
@@ -9815,17 +11088,34 @@ namespace QuickNote.Cs
                 return list;
             }
 
-            public Task<IReadOnlyList<FileStore.FileEntry>> ListAsync(string path, CancellationToken ct = default)
+            public async Task<IReadOnlyList<FileStore.FileEntry>> ListAsync(string path, CancellationToken ct = default)
             {
-                string p = (path ?? string.Empty).Trim('/');
-                int depth = p.Length == 0 ? 0 : p.Split('/').Length;
-                if (depth > MaxListedDepth) MaxListedDepth = depth;
+                ListCalls++;
+                int now = Interlocked.Increment(ref _active);
+                int observed;
+                while (now > (observed = Volatile.Read(ref _peak))
+                       && Interlocked.CompareExchange(ref _peak, now, observed) != observed)
+                {
+                }
 
-                List<FileStore.FileEntry> list;
-                IReadOnlyList<FileStore.FileEntry> result = _dirs.TryGetValue(p, out list)
-                    ? (IReadOnlyList<FileStore.FileEntry>)list
-                    : new List<FileStore.FileEntry>();
-                return Task.FromResult(result);
+                try
+                {
+                    if (DelayMs > 0) await Task.Delay(DelayMs, ct).ConfigureAwait(false);
+                    ct.ThrowIfCancellationRequested();
+
+                    string p = (path ?? string.Empty).Trim('/');
+                    int depth = p.Length == 0 ? 0 : p.Split('/').Length;
+                    if (depth > MaxListedDepth) MaxListedDepth = depth;
+
+                    List<FileStore.FileEntry> list;
+                    return _dirs.TryGetValue(p, out list)
+                        ? (IReadOnlyList<FileStore.FileEntry>)list
+                        : new List<FileStore.FileEntry>();
+                }
+                finally
+                {
+                    Interlocked.Decrement(ref _active);
+                }
             }
 
             public Task<string> ReadTextAsync(string path, CancellationToken ct = default)
@@ -10379,8 +11669,8 @@ namespace QuickNote.Cs
             // 带 --ui 时按块1 契约：SELFTEST FAIL <通过数>/15
             //   （--batchb=/20，--batche=/25，--batchc=/30，--batchd=/35，--batch-e2=/40，--batch-f2=/45）
             int total = 15;
-            if (ui && HasBatchZFlag()) total = 229;
-            else if (ui && HasBatchYFlag()) total = 163;
+            if (ui && HasBatchZFlag()) total = 250;
+            else if (ui && HasBatchYFlag()) total = 158;
             else if (ui && HasBatchXFlag()) total = 144;
             else if (ui && HasBatchWFlag()) total = 141;
             else if (ui && HasBatchVFlag()) total = 130;

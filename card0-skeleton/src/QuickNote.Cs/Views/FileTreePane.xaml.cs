@@ -13,6 +13,7 @@ using System.Windows.Media;
 using System.Windows.Threading;
 using FileStore;
 using QuickNote.Cs.Services;
+using QuickNote.Cs.Services.Accelerators;
 
 namespace QuickNote.Cs.Views
 {
@@ -78,6 +79,9 @@ namespace QuickNote.Cs.Views
         /// <summary>卡U §2.3：这是 <c>data\__unsaved_*.md</c> 存档，双击 = 打开为临时标签。</summary>
         public bool IsUnsavedArchive { get; internal set; }
 
+        /// <summary>卡AC：这是「上次会话未保存」的自动恢复条目，双击 = 切到那个恢复标签。</summary>
+        public bool IsRecoveredTab { get; internal set; }
+
         /// <summary>卡U §2.3：存档的绝对路径（「删除存档」直接删它）。</summary>
         public string UnsavedPath { get; internal set; }
 
@@ -101,6 +105,7 @@ namespace QuickNote.Cs.Views
     ///           ① 活跃临时标签（TabManager 里 IsScratch 且非 IsDraft）→ 名称 + (未保存)
     ///           ② 未保存存档 <c>data\__unsaved_*.md</c>            → 名称 + [存档]
     ///           ③ 缓存条目（配置 temp_cache）                      → 名称 + [缓存]
+    ///           ④ 卡AC：上次会话未保存（异常退出后从 autosave 快照恢复的标签）→ 名称带「恢复·未保存」
     ///
     /// 懒加载：节点首次展开才 ListAsync；右键 9 项的动作全部走 IFileStore，不自己写文件 IO。
     /// 例外：临时根的「删除存档」删的是 data 目录里的存档文件，不走任何后端（它们不属于用户的笔记树）。
@@ -112,10 +117,8 @@ namespace QuickNote.Cs.Views
             new Regex(@"^__unsaved_(\d{8}_\d{6})_(.+)\.md$", RegexOptions.Compiled);
 
         // ---- 卡VW：树内过滤（过滤即检索，用结果重建一棵带祖先链的树）----
-        /// <summary>单个根的命中上限；超过就截断并在状态栏说「已截断」。</summary>
+        /// <summary>单个根的命中上限；超过就截断并在状态栏说「已截断」（本地/远端各自独立计数）。</summary>
         internal const int FilterHitLimit = 200;
-        /// <summary>远端递归深度上限（列到第 4 层，第 5 层不进入）。</summary>
-        internal const int FilterRemoteDepth = 4;
 
         private readonly List<TempCacheItem> _tempEntries = new List<TempCacheItem>();
         private readonly DispatcherTimer _filterDebounce;
@@ -125,6 +128,13 @@ namespace QuickNote.Cs.Views
         private int _filterSearchCount;
         private int _filterHitCount;
         private int _filterNodeCount;
+
+        // ---- 卡Z：远端文件名索引 ----
+        private WebDavNameIndex _remoteIndex;
+        private string _remoteIndexRoot;
+        private bool _lastLocalTruncated;
+        private bool _lastRemoteTruncated;
+        private string _remoteIndexNotice;
 
         public FileTreePane()
         {
@@ -174,6 +184,12 @@ namespace QuickNote.Cs.Views
         /// <summary><c>data</c> 目录（存放 <c>__unsaved_*.md</c>）；null/空 = 不显示存档这一类。</summary>
         public string UnsavedDir { get; set; }
 
+        /// <summary>
+        /// 卡AC：第四类「上次会话未保存」的来源（EditorWindow 接到
+        /// <c>TabManager.RecoveredAutosaveTabs</c>；null = 不显示这一类）。
+        /// </summary>
+        public Func<IEnumerable<ScratchTabItem>> RecoveredSource { get; set; }
+
         /// <summary>双击「(未保存)」节点 → 切到那个临时标签（参数 = 标签显示名）。</summary>
         public Action<string> ScratchTabActivateRequested { get; set; }
 
@@ -212,6 +228,29 @@ namespace QuickNote.Cs.Views
 
         /// <summary>最近一次结果树建出来的节点总数（含祖先目录）。</summary>
         public int FilterNodeCount { get { return _filterNodeCount; } }
+
+        /// <summary>卡Z：最近一次检索里本地是否触到 <see cref="FilterHitLimit"/>（与远端截断分开）。</summary>
+        public bool LastLocalTruncated { get { return _lastLocalTruncated; } }
+
+        /// <summary>卡Z：最近一次检索里远端索引是否触到上限（本地满不再阻止远端）。</summary>
+        public bool LastRemoteTruncated { get { return _lastRemoteTruncated; } }
+
+        /// <summary>卡Z：远端索引未就绪时的提示（"远端索引建立中"）；正常为 null。</summary>
+        public string RemoteIndexNotice { get { return _remoteIndexNotice; } }
+
+        /// <summary>
+        /// 卡Z：当前使用的远端索引。宿主不设置时按远端 store.Root 懒建；
+        /// selftest 注入已建好的表以离线验证。
+        /// </summary>
+        public WebDavNameIndex RemoteNameIndex
+        {
+            get { return _remoteIndex; }
+            set
+            {
+                _remoteIndex = value;
+                _remoteIndexRoot = value == null ? null : value.RootKey;
+            }
+        }
 
         /// <summary>过滤框文本（读写都走同一条防抖链；写空串 = 立即复位）。</summary>
         public string FilterText
@@ -326,12 +365,14 @@ namespace QuickNote.Cs.Views
             Report("检索中…");
 
             var hits = new List<FilterHit>();
-            bool truncated = false;
+            bool localTruncated = false;
             string error = null;
 
+            // ① 本地 + 临时：先渲染，首屏不等远端（卡Z）
             try
             {
-                truncated = await CollectHitsAsync(keyword, hits, cts.Token).ConfigureAwait(true);
+                localTruncated = await CollectLocalHitsAsync(keyword, hits, cts.Token).ConfigureAwait(true);
+                CollectTempHits(keyword, hits, cts.Token);
             }
             catch (OperationCanceledException)
             {
@@ -353,24 +394,73 @@ namespace QuickNote.Cs.Views
                 return;
             }
 
+            _lastLocalTruncated = localTruncated;
+            _lastRemoteTruncated = false;
+            _remoteIndexNotice = null;
+            RenderFilterResults(hits);
+            _filterHitCount = hits.Count;
+            Report("检索中… 本地 " + hits.Count + " 条");
+
+            // ② 远端：查本地索引表（零网络）；表未就绪只起后台扫描
+            bool remoteTruncated = false;
+            string notice = null;
+            try
+            {
+                remoteTruncated = CollectRemoteIndexHits(keyword, hits, cts.Token, out notice);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (Exception ex)
+            {
+                notice = "远端索引失败：" + (ex.Message ?? ex.GetType().Name);
+                Log.Warn("FileTreePane：远端索引检索失败：" + ex);
+            }
+
+            if (cts.IsCancellationRequested || !ReferenceEquals(_filterCts, cts)) return;
+            _remoteIndexNotice = notice;
+
+            // ③ 加速层：默认全关；每层独立超时，失败只少几条
+            try
+            {
+                await CollectAcceleratorHitsAsync(keyword, hits, cts.Token).ConfigureAwait(true);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("FileTreePane：加速层调用失败（不影响主结果）：" + ex);
+            }
+
+            if (cts.IsCancellationRequested || !ReferenceEquals(_filterCts, cts)) return;
+
+            _lastRemoteTruncated = remoteTruncated;
             RenderFilterResults(hits);
             _filterHitCount = hits.Count;
 
+            bool truncated = localTruncated || remoteTruncated;
             if (hits.Count == 0)
             {
-                Report("无匹配");
+                Report("无匹配" + (notice == null ? string.Empty : " · " + notice));
             }
             else if (truncated)
             {
-                Report("过滤「" + keyword + "」：已截断，只显示前 " + FilterHitLimit + " 条");
+                Report("过滤「" + keyword + "」：已截断，只显示前 " + FilterHitLimit + " 条"
+                       + (notice == null ? string.Empty : " · " + notice));
             }
             else
             {
-                Report("过滤「" + keyword + "」：" + hits.Count + " 条");
+                Report("过滤「" + keyword + "」：" + hits.Count + " 条"
+                       + (notice == null ? string.Empty : " · " + notice));
             }
 
             Log.Info("FileTreePane：过滤「" + keyword + "」→ " + hits.Count + " 条"
-                     + (truncated ? "（已截断）" : string.Empty));
+                     + (localTruncated ? "（本地已截断）" : string.Empty)
+                     + (remoteTruncated ? "（远端已截断）" : string.Empty)
+                     + (notice == null ? string.Empty : " · " + notice));
         }
 
         /// <summary>一条命中：哪个后端、相对路径、显示名。</summary>
@@ -387,121 +477,192 @@ namespace QuickNote.Cs.Views
         private enum FilterGroup { Local, Remote, Temp }
 
         /// <summary>
-        /// 三个根按各自规矩取命中：本地走 <see cref="ILocalNameSearch"/>，远端走 IFileStore 递归（≤4 层），
-        /// 临时只过滤已加载项（不落盘）。返回 true = 触到上限被截断。
+        /// ① 本地：Everything 优先，没装就枚举（都封在 <see cref="ILocalNameSearch"/> 里）。
+        /// 返回 true = 本地触到上限（**不再阻止**远端继续跑 —— 卡Z 拆掉共用 truncated）。
         /// </summary>
-        private async Task<bool> CollectHitsAsync(string keyword, List<FilterHit> hits, CancellationToken ct)
+        private async Task<bool> CollectLocalHitsAsync(string keyword, List<FilterHit> hits, CancellationToken ct)
         {
-            bool truncated = false;
+            if (LocalRoot == null || LocalRoot.Store == null) return false;
 
-            // ① 本地：Everything 优先，没装就枚举（都封在 ILocalNameSearch 里）
-            if (LocalRoot != null && LocalRoot.Store != null)
+            string root = LocalRoot.Store.Root;
+            if (string.IsNullOrEmpty(root) || !Path.IsPathRooted(root))
             {
-                string root = LocalRoot.Store.Root;
-                if (!string.IsNullOrEmpty(root) && Path.IsPathRooted(root))
-                {
-                    ILocalNameSearch search = LocalNameSearch.Create(root);
-                    IReadOnlyList<string> found = await search.FindAsync(keyword, FilterHitLimit, ct)
-                        .ConfigureAwait(true);
-
-                    foreach (string abs in found)
-                    {
-                        ct.ThrowIfCancellationRequested();
-                        string rel = ToRelative(root, abs);
-                        if (rel.Length == 0) continue;
-                        hits.Add(new FilterHit
-                        {
-                            Store = LocalRoot.Store,
-                            Path = rel,
-                            Name = System.IO.Path.GetFileName(abs),
-                            Group = FilterGroup.Local
-                        });
-                        if (hits.Count >= FilterHitLimit) { truncated = true; break; }
-                    }
-                }
-                else
-                {
-                    Log.Warn("FileTreePane：本地根不是文件系统路径，过滤跳过它：" + (root ?? "<null>"));
-                }
+                Log.Warn("FileTreePane：本地根不是文件系统路径，过滤跳过它：" + (root ?? "<null>"));
+                return false;
             }
 
-            // ② 远端：IFileStore 递归，深度 ≤4、结果 ≤200
-            if (!truncated && RemoteRoot != null && RemoteRoot.Store != null)
-            {
-                truncated = await CollectRemoteAsync(RemoteRoot.Store, keyword, hits, ct).ConfigureAwait(true);
-            }
+            ILocalNameSearch search = LocalNameSearch.Create(root);
+            IReadOnlyList<string> found = await search.FindAsync(keyword, FilterHitLimit, ct).ConfigureAwait(true);
 
-            // ③ 临时：只过滤 temp_cache + __unsaved_* + 活跃临时标签这三类已加载项
-            if (!truncated && TempRoot != null && TempRoot.Item != null)
-            {
-                foreach (object o in TempRoot.Item.Items)
-                {
-                    var item = o as TreeViewItem;
-                    var node = item == null ? null : item.Tag as FileTreeNode;
-                    if (node == null || string.IsNullOrWhiteSpace(node.Name)) continue;
-                    if (node.Name.IndexOf(keyword, StringComparison.OrdinalIgnoreCase) < 0) continue;
-
-                    hits.Add(new FilterHit
-                    {
-                        Store = node.Store,
-                        Path = node.Path ?? string.Empty,
-                        Name = node.Name,
-                        Group = FilterGroup.Temp,
-                        Node = node
-                    });
-                    if (hits.Count >= FilterHitLimit) { truncated = true; break; }
-                }
-            }
-
-            return truncated;
-        }
-
-        private async Task<bool> CollectRemoteAsync(IFileStore store, string keyword, List<FilterHit> hits,
-                                                    CancellationToken ct)
-        {
-            var queue = new Queue<Tuple<string, int>>();
-            queue.Enqueue(Tuple.Create(string.Empty, 0));
-
-            while (queue.Count > 0)
+            int added = 0;
+            foreach (string abs in found)
             {
                 ct.ThrowIfCancellationRequested();
-                Tuple<string, int> current = queue.Dequeue();
-                if (current.Item2 >= FilterRemoteDepth) continue;
-
-                IReadOnlyList<FileEntry> entries;
-                try
+                string rel = ToRelative(root, abs);
+                if (rel.Length == 0) continue;
+                hits.Add(new FilterHit
                 {
-                    entries = await store.ListAsync(current.Item1, ct).ConfigureAwait(true);
+                    Store = LocalRoot.Store,
+                    Path = rel,
+                    Name = System.IO.Path.GetFileName(abs),
+                    Group = FilterGroup.Local
+                });
+                added++;
+                if (added >= FilterHitLimit) return true;
+            }
+            return false;
+        }
+
+        /// <summary>③ 临时：只过滤 temp_cache + __unsaved_* + 活跃临时标签这三类已加载项（不落盘）。</summary>
+        private void CollectTempHits(string keyword, List<FilterHit> hits, CancellationToken ct)
+        {
+            if (TempRoot == null || TempRoot.Item == null) return;
+
+            int added = 0;
+            foreach (object o in TempRoot.Item.Items)
+            {
+                ct.ThrowIfCancellationRequested();
+                var item = o as TreeViewItem;
+                var node = item == null ? null : item.Tag as FileTreeNode;
+                if (node == null || string.IsNullOrWhiteSpace(node.Name)) continue;
+                if (node.Name.IndexOf(keyword, StringComparison.OrdinalIgnoreCase) < 0) continue;
+
+                hits.Add(new FilterHit
+                {
+                    Store = node.Store,
+                    Path = node.Path ?? string.Empty,
+                    Name = node.Name,
+                    Group = FilterGroup.Temp,
+                    Node = node
+                });
+                added++;
+                if (added >= FilterHitLimit) break;
+            }
+        }
+
+        /// <summary>
+        /// ② 远端：只查 <see cref="WebDavNameIndex"/> 的表（零网络、全深度）。
+        /// 表未就绪（首次启动）⇒ 起后台扫描，本次只显示本地 + 一行提示。
+        /// </summary>
+        private bool CollectRemoteIndexHits(string keyword, List<FilterHit> hits, CancellationToken ct, out string notice)
+        {
+            notice = null;
+
+            IFileStore store = RemoteRoot == null ? null : RemoteRoot.Store;
+            if (store == null) return false;
+
+            WebDavNameIndex index = EnsureRemoteIndex(store);
+            if (!index.IsReady)
+            {
+                index.StartBackgroundBuild();
+                notice = "远端索引建立中";
+                return false;
+            }
+            if (index.IsStale) index.StartBackgroundBuild();   // 用旧表，后台重建
+
+            ct.ThrowIfCancellationRequested();
+            IReadOnlyList<NameIndexHit> found = index.Search(keyword, FilterHitLimit);
+
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (FilterHit hit in hits)
+            {
+                if (hit.Group == FilterGroup.Remote) seen.Add(hit.Path);
+            }
+
+            int added = 0;
+            foreach (NameIndexHit entry in found)
+            {
+                if (entry.IsDirectory) continue;
+                if (!seen.Add(entry.Path)) continue;
+                hits.Add(new FilterHit
+                {
+                    Store = store,
+                    Path = entry.Path,
+                    Name = entry.Name,
+                    Group = FilterGroup.Remote
+                });
+                added++;
+                if (added >= FilterHitLimit) return true;
+            }
+            return false;
+        }
+
+        /// <summary>按远端 store.Root 懒建索引（宿主注入过且根一致就沿用它）。</summary>
+        private WebDavNameIndex EnsureRemoteIndex(IFileStore store)
+        {
+            string root = store.Root ?? string.Empty;
+            if (_remoteIndex != null && string.Equals(_remoteIndexRoot ?? string.Empty, root, StringComparison.OrdinalIgnoreCase))
+            {
+                return _remoteIndex;
+            }
+
+            RemoteSearchOptions options = RemoteSearchOptions.Load();
+            var index = new WebDavNameIndex(store, root, WebDavNameIndex.DefaultCachePath,
+                                            options.IndexTtl, options.MaxIndexEntries);
+            string ignored;
+            index.TryLoadCache(out ignored);
+
+            _remoteIndex = index;
+            _remoteIndexRoot = root;
+            return index;
+        }
+
+        /// <summary>
+        /// ③ 加速层：只把各自命中去重后追加到「远端」组；默认全关时一次调用都不发。
+        /// 返回追加条数（selftest 用）。
+        /// </summary>
+        private async Task<int> CollectAcceleratorHitsAsync(string keyword, List<FilterHit> hits, CancellationToken ct)
+        {
+            RemoteSearchOptions options = RemoteSearchOptions.Load();
+            IReadOnlyList<IRemoteNameSearch> layers = AcceleratorRegistry.Enabled(options);
+            if (layers.Count == 0) return 0;
+
+            IFileStore store = RemoteRoot == null ? null : RemoteRoot.Store;
+            if (store == null) return 0;
+
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (FilterHit hit in hits)
+            {
+                if (hit.Group == FilterGroup.Remote) seen.Add(hit.Path);
+            }
+
+            int added = 0;
+            foreach (IRemoteNameSearch layer in layers)
+            {
+                ct.ThrowIfCancellationRequested();
+                LayerOutcome outcome = await AcceleratorRegistry
+                    .RunLayerAsync(layer, string.Empty, keyword, FilterHitLimit, options.PerLayerTimeoutMs, ct)
+                    .ConfigureAwait(true);
+                AcceleratorStatus.Record(outcome);
+
+                if (!string.IsNullOrEmpty(outcome.Error))
+                {
+                    Log.Warn("FileTreePane：加速层 " + layer.Id + " 未给出结果：" + outcome.Error);
                 }
-                catch (Exception ex)
-                {
-                    Log.Warn("FileTreePane：远端列目录失败 " + current.Item1 + "：" + ex.Message);
-                    Report("远端列目录失败：" + ex.Message);
-                    continue;
-                }
 
-                foreach (FileEntry entry in entries)
+                IReadOnlyList<RemoteNameHit> fresh = AcceleratorRegistry.Dedupe(outcome.Hits, seen);
+                foreach (RemoteNameHit hit in fresh)
                 {
-                    ct.ThrowIfCancellationRequested();
-                    if (entry.IsDirectory)
-                    {
-                        queue.Enqueue(Tuple.Create(entry.Path, current.Item2 + 1));
-                        continue;
-                    }
-                    if (entry.Name.IndexOf(keyword, StringComparison.OrdinalIgnoreCase) < 0) continue;
-
+                    if (hit.IsDirectory) continue;
                     hits.Add(new FilterHit
                     {
                         Store = store,
-                        Path = (entry.Path ?? string.Empty).Replace('\\', '/').Trim('/'),
-                        Name = entry.Name,
+                        Path = hit.RelativePath,
+                        Name = FileNameOfPath(hit.RelativePath),
                         Group = FilterGroup.Remote
                     });
-                    if (hits.Count >= FilterHitLimit) return true;
+                    added++;
+                    if (added >= FilterHitLimit) return added;
                 }
             }
+            return added;
+        }
 
-            return false;
+        private static string FileNameOfPath(string path)
+        {
+            string p = (path ?? string.Empty).Replace('\\', '/');
+            int slash = p.LastIndexOf('/');
+            return slash < 0 ? p : p.Substring(slash + 1);
         }
 
         /// <summary>把命中列表渲染成结果树：每个有命中的根一条，祖先链合并去重、可展开。</summary>
@@ -723,7 +884,7 @@ namespace QuickNote.Cs.Views
             {
                 Header = "临时",
                 Tag = node,
-                ToolTip = "临时标签(未保存) / 未保存存档[存档] / 缓存条目[缓存]"
+                ToolTip = "临时标签(未保存) / 未保存存档[存档] / 缓存条目[缓存] / 上次会话未保存"
             };
             node.Item = item;
             node.Loaded = true;
@@ -791,6 +952,30 @@ namespace QuickNote.Cs.Views
                 Header = displayName + " [存档]",
                 Tag = node,
                 ToolTip = fullPath
+            };
+            node.Item = item;
+            return item;
+        }
+
+        /// <summary>
+        /// 卡AC：「上次会话未保存」节点 —— 异常退出后从 autosave 快照恢复出来的临时标签。
+        /// 双击 = 切到那个标签（内容只在内存里，绝不自动写回原文件）。
+        /// </summary>
+        private TreeViewItem CreateRecoveredItem(ScratchTabItem recovered)
+        {
+            var node = new FileTreeNode
+            {
+                Name = recovered.Name,
+                IsRecoveredTab = true,
+                ScratchKey = recovered.Name,
+                IsDirectory = false
+            };
+
+            var item = new TreeViewItem
+            {
+                Header = recovered.Name,
+                Tag = node,
+                ToolTip = "上次会话未保存的版本（已恢复为临时标签，Ctrl+S 时再决定覆盖还是另存）"
             };
             node.Item = item;
             return item;
@@ -1023,6 +1208,27 @@ namespace QuickNote.Cs.Views
                     {
                         Log.Warn("FileTreePane：打开存档失败 " + node.UnsavedPath + "：" + ex.Message);
                         Report("打开存档失败：" + ex.Message);
+                    }
+                }
+                e.Handled = true;
+                return;
+            }
+
+            // 卡AC：上次会话未保存 → 切到那个恢复出来的临时标签（不新建、不写盘）
+            if (node.IsRecoveredTab)
+            {
+                var activateRecovered = ScratchTabActivateRequested;
+                if (activateRecovered == null)
+                {
+                    Report("未接入标签切换：" + node.ScratchKey);
+                }
+                else
+                {
+                    try { activateRecovered(node.ScratchKey); }
+                    catch (Exception ex)
+                    {
+                        Log.Warn("FileTreePane：切到恢复标签失败 " + node.ScratchKey + "：" + ex.Message);
+                        Report("切到恢复标签失败：" + ex.Message);
                     }
                 }
                 e.Handled = true;
@@ -1550,13 +1756,47 @@ namespace QuickNote.Cs.Views
             int scratch = AddScratchTabNodes(tempRoot.Item.Items);
             int archives = AddUnsavedArchiveNodes(tempRoot.Item.Items);
             int caches = AddCacheNodes(tempRoot.Item.Items);
+            int recovered = AddRecoveredNodes(tempRoot.Item.Items);
 
-            if (scratch + archives + caches == 0)
+            if (scratch + archives + caches + recovered == 0)
             {
                 tempRoot.Item.Items.Add(new TreeViewItem { Header = "（暂无临时内容）", IsEnabled = false });
             }
 
-            Log.Info("FileTreePane：临时根重建（活跃标签=" + scratch + " 存档=" + archives + " 缓存=" + caches + "）");
+            Log.Info("FileTreePane：临时根重建（活跃标签=" + scratch + " 存档=" + archives
+                     + " 缓存=" + caches + " 上次会话=" + recovered + "）");
+        }
+
+        /// <summary>④ 卡AC：上次会话未保存（异常退出后从 autosave 恢复出来的标签）。</summary>
+        private int AddRecoveredNodes(ItemCollection items)
+        {
+            var source = RecoveredSource;
+            if (source == null) return 0;
+
+            IEnumerable<ScratchTabItem> raw;
+            try { raw = source(); }
+            catch (Exception ex)
+            {
+                Log.Warn("FileTreePane：取上次会话恢复条目失败（这一类留空）：" + ex.Message);
+                return 0;
+            }
+            if (raw == null) return 0;
+
+            int n = 0;
+            try
+            {
+                foreach (ScratchTabItem item in raw)
+                {
+                    if (item == null || string.IsNullOrWhiteSpace(item.Name)) continue;
+                    items.Add(CreateRecoveredItem(item));
+                    n++;
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("FileTreePane：枚举上次会话恢复条目失败：" + ex.Message);
+            }
+            return n;
         }
 
         /// <summary>① 活跃临时标签：来自 <see cref="ScratchTabsSource"/>，取不到就这一类为空（不影响另两类）。</summary>

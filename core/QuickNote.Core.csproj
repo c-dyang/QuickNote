@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>netstandard2.0;net48</TargetFrameworks>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <AssemblyName>QuickNote.Core</AssemblyName>
+    <RootNamespace>QuickNote.Core</RootNamespace>
+  </PropertyGroup>
+
+</Project>

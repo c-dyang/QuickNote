@@ -80,36 +80,24 @@
                 </StackPanel>
             </Border>
 
-            <!-- ==================== 日志落盘（卡P / P2 / P3） ==================== -->
+            <!-- ==================== 日记（卡AA：一天一个 md，按需创建） ==================== -->
             <Border Background="{DynamicResource ControlFillColorDefaultBrush}"
                     BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
                     BorderThickness="1" CornerRadius="6" Padding="16,2,16,2" Margin="0,0,0,14">
                 <StackPanel>
-                    <TextBlock Text="日志落盘" FontSize="14" FontWeight="SemiBold" Margin="0,12,0,4" />
-                    <c:SettingRow Title="日志目录" Description="相对本地根，例如 journal">
+                    <TextBlock Text="日记" FontSize="14" FontWeight="SemiBold" Margin="0,12,0,4" />
+                    <c:SettingRow Title="日记目录" Description="相对本地根，例如 journal">
                         <TextBox x:Name="JournalDirBox" VerticalContentAlignment="Center" />
                     </c:SettingRow>
-                    <c:SettingRow Title="存储位置">
+                    <c:SettingRow Title="存储位置" IsLast="True">
                         <ComboBox x:Name="JournalBackendBox" VerticalContentAlignment="Center">
                             <ComboBoxItem Content="本地（local）" />
                             <ComboBoxItem Content="WebDAV（远端）" />
                         </ComboBox>
                     </c:SettingRow>
-                    <c:SettingRow Title="文件名">
-                        <ComboBox x:Name="JournalNamingBox" VerticalContentAlignment="Center">
-                            <ComboBoxItem Content="一事件一文件（&lt;日期&gt;-&lt;标题&gt;.md）" />
-                            <ComboBoxItem Content="一天一文件（&lt;日期&gt;.md，追加）" />
-                        </ComboBox>
-                    </c:SettingRow>
-                    <c:SettingRow Title="内容位置" IsLast="True">
-                        <ComboBox x:Name="JournalBodyBox" VerticalContentAlignment="Center">
-                            <ComboBoxItem Content="备注节（## 备注）" />
-                            <ComboBoxItem Content="正文（标题下直接写）" />
-                        </ComboBox>
-                    </c:SettingRow>
                     <TextBlock FontSize="12" TextWrapping="Wrap" Margin="0,10,0,12"
                                Foreground="{DynamicResource TextFillColorSecondaryBrush}"
-                               Text="日志目录留空 = 不启用日历面板后端（不建目录、不写文件）。本地：写到「本地根/日志目录」，md 里记本地绝对路径；WebDAV：写到「WebDAV 根/日志目录」，md 里记可点开的 http 链接。改完保存后重启生效。" />
+                               Text="点主窗『今日日记』按钮时自动创建：一天一个 &lt;日期&gt;.md，已存在就直接打开、不重写。日历事件不再生成 md；以前生成的 &lt;日期&gt;-&lt;标题&gt;.md 留在原处，只是不再新增。目录留空 = 不启用。" />
                 </StackPanel>
             </Border>
 

@@ -732,7 +732,7 @@ namespace QuickNote.Cs.Services
 
         /// <summary>
         /// 「一天一篇日记 md」：生成 <c>&lt;journal_dir&gt;/&lt;date&gt;.md</c>（已存在直接复用），
-        /// 并自动 bind 到这一天。生成走 <see cref="DailyNoteService"/>（复用 config.template 渲染器）。
+        /// 并自动 bind 到这一天。生成走 <see cref="DailyNoteService"/>（日记模板 config.diary_template）。
         /// </summary>
         private async Task<PanelApiResponse> HandleDailyNoteAsync(string body)
         {
@@ -761,7 +761,8 @@ namespace QuickNote.Cs.Services
             DailyNoteResult note;
             try
             {
-                note = await DailyNoteService.EnsureAsync(store, journalDir, dayText, Cfg.Template, day)
+                // 日记用自己的模板（diary_template），不复用追加模板 template —— 见 DailyNoteService 注释。
+                note = await DailyNoteService.EnsureAsync(store, journalDir, dayText, Cfg.DiaryTemplate, day)
                                             .ConfigureAwait(true);
             }
             catch (Exception ex)

@@ -10,75 +10,40 @@ using FileStore;
 namespace QuickNote.Cs.Services
 {
     /// <summary>
-    /// 方案 B（md 即日程）：把 <c>&lt;journal_dir&gt;/&lt;YYYY-MM-DD&gt;-&lt;slug&gt;.md</c> 当事件源。
+    /// 面板「md 后端」的**只读**事件源：把 <c>&lt;journal_dir&gt;</c> 下的 md 读成日历条目。
     ///
-    /// 文件格式见设计稿 §4（2026-11-27-quicknote-journal-md-pim.md）：
-    /// <code>
-    /// # 2026-11-27 周五 · 例会
+    /// 卡AA（2026-11-29）定调：**md → 事件只有一个方向**。
+    ///   · 日记是「一天一个 md」，由主窗「今日日记」按钮按需创建（<see cref="DailyNoteService"/>）；
+    ///   · 日历事件归日历（CalDAV / 本机 ICS），原生事件**不再**落到 md 上 ——
+    ///     这条链（naming=event 的一事件一文件、naming=day 的追加写、qn-journal / qn-entry
+    ///     锚写入、正文 note/body 两种口径）已整体删除，见卡AA 的 VERIFY；
+    ///   · 历史 `&lt;date&gt;-&lt;标题&gt;.md` 与 `<date>.md` 仍然**能被读出来**（下面的解析全保留），
+    ///     只是不再新增。
     ///
-    /// - 时间：全天
-    /// - 日历：例会
-    /// - UID：`qn-local:2026-11-27-例会`
-    /// - 链接：http://nas:5005/Webdavmini/Notes/journal/2026-11-27-例会.md   ← backend=webdav
-    /// - 本地：`C:\Users\me\Documents\journal\2026-11-27-例会.md`            ← backend=local
-    ///
-    /// &lt;!-- qn-journal: uid=... created=... updated=... --&gt;
-    ///
-    /// ## 备注
-    ///
-    /// 例会
-    /// </code>
-    ///
-    /// 卡P2 两个契约开关（默认值 = 卡P 现状 ⇒ 产物逐字节不变）：
-    ///   · <c>naming=event</c>（默认）一个事件一个文件；<c>naming=day</c> 一天一个
-    ///     <c>&lt;YYYY-MM-DD&gt;.md</c>，同一天再记就追加，条目之间用 <c>\n\n---\n\n</c> 分隔；
-    ///     文件级 <c>qn-journal</c> 锚只留一条（updated= 随每次写更新），每条自己带
-    ///     <c>&lt;!-- qn-entry: uid=... created=... --&gt;</c> 小锚用于幂等。
-    ///   · <c>body=note</c>（默认）内容写进「## 备注」节；<c>body=body</c> 直接作为标题下的正文。
-    ///
-    /// 幂等口径：
-    ///   · uid = <c>qn-local:&lt;date&gt;-&lt;slug&gt;</c>（没有日历事件 uid 也稳定）；
-    ///   · 同一 uid 再创建 ⇒ 不新建文件，只刷新锚点行的 <c>updated=</c>，返回原 uid；
-    ///   · 锚点缺失（用户手工改过）时按文件名兜底列出，但不猜 uid。
-    ///
-    /// 落盘后端由配置 <c>journal_backend</c> 决定（卡P3）：
-    ///   · <c>local</c>（默认）：<see cref="IFileStore"/> 的本地实现，文件写在本地根下；
-    ///   · <c>webdav</c>：<see cref="FileStoreFactory.CreateWebDav"/> 建出来的远端 store，
-    ///     目录 / 文件路径都相对 WebDAV 根。两个后端共用同一套读写与解析代码（本类只认
-    ///     <see cref="IFileStore"/>），差别只在「给谁用」和「元信息里那行链接怎么拼」。
-    ///
-    /// 链接行必须指向**真实**落点（卡P3 修的就是这里）：
-    ///   · webdav ⇒ <c>- 链接：&lt;webdav.url&gt;/&lt;root&gt;/&lt;journal_dir&gt;/&lt;文件名&gt;</c>；
-    ///   · local  ⇒ <c>- 本地：`&lt;文件绝对路径&gt;`</c>（不再出现指向 NAS 的假 http 链接）。
-    /// 两行都遵循「拼不出来就整行省略」，绝不硬写。
+    /// 读法（与删除前逐字节一致，两个文件名形态都认）：
+    ///   · <c>&lt;date&gt;-&lt;slug&gt;.md</c> ⇒ 一个文件一条；
+    ///   · <c>&lt;date&gt;.md</c> ⇒ 按 <c>---</c> 分隔 + <c>qn-entry</c> 小锚拆成多条；没有小锚则按单条兜底。
+    /// front matter 的 <c>qn-date</c> 优先于文件名日期（「绑定到日期」入口写的）。
     /// </summary>
     internal sealed class MdJournalSource : IPanelEventSource
     {
-        /// <summary>卡P3：落盘后端取值。</summary>
+        /// <summary>落盘后端取值（只用于给条目填 <c>Backend</c>，决定点击时选哪个 store）。</summary>
         internal const string BackendLocal = "local";
         internal const string BackendWebDav = "webdav";
 
-        /// <summary>卡P2：命名口径取值（默认 event = 卡P 现状）。</summary>
-        internal const string NamingEvent = "event";
-        internal const string NamingDay = "day";
-
-        /// <summary>卡P2：正文口径取值（默认 note = 卡P 现状）。</summary>
-        internal const string BodyNote = "note";
-        internal const string BodyBody = "body";
-
-        /// <summary>文件名契约：<c>&lt;date&gt;-&lt;slug&gt;.md</c>。</summary>
+        /// <summary>文件名契约：<c>&lt;date&gt;-&lt;slug&gt;.md</c>（历史产物，只读）。</summary>
         internal static readonly Regex FileNamePattern =
             new Regex(@"^(\d{4}-\d{2}-\d{2})-(.+)\.md$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
-        /// <summary>卡P2 一天一文件：<c>&lt;date&gt;.md</c>（不带 slug）。</summary>
+        /// <summary>一天一文件：<c>&lt;date&gt;.md</c>（日记本体的形态）。</summary>
         internal static readonly Regex DayFileNamePattern =
             new Regex(@"^(\d{4}-\d{2}-\d{2})\.md$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
-        /// <summary>幂等锚：<c>&lt;!-- qn-journal: uid=... created=... updated=... --&gt;</c>。</summary>
+        /// <summary>幂等锚（历史文件里可能还有）：<c>&lt;!-- qn-journal: uid=... --&gt;</c>。</summary>
         internal static readonly Regex AnchorPattern =
             new Regex(@"<!--\s*qn-journal:[^>]*-->", RegexOptions.Compiled);
 
-        /// <summary>卡P2 条目小锚：<c>&lt;!-- qn-entry: uid=... created=... --&gt;</c>。</summary>
+        /// <summary>条目小锚（历史文件里可能还有）：<c>&lt;!-- qn-entry: uid=... --&gt;</c>。</summary>
         internal static readonly Regex EntryAnchorPattern =
             new Regex(@"<!--\s*qn-entry:[^>]*-->", RegexOptions.Compiled);
 
@@ -88,9 +53,6 @@ namespace QuickNote.Cs.Services
 
         private static readonly Regex AnchorUidPattern =
             new Regex(@"\buid=([^\s>]+)", RegexOptions.Compiled);
-
-        private static readonly Regex CreatedPattern =
-            new Regex(@"\bcreated=([^\s>]+)", RegexOptions.Compiled);
 
         /// <summary>标题行：<c># 2026-11-27 周五 · 例会</c>（星期与分隔符都可能被用户去掉）。</summary>
         private static readonly Regex TitlePattern =
@@ -102,21 +64,14 @@ namespace QuickNote.Cs.Services
 
         private readonly IFileStore _store;
         private readonly string _dir;
-        private readonly string _backend;   // 2026-11-28：local / webdav —— 点击跳转要按它选 store
-        private readonly string _linkBase;
-        private readonly bool _dayMode;
-        private readonly bool _bodyMode;
-        private readonly bool _webDavBackend;
+        private readonly string _backend;
 
         /// <param name="store">目录所属的 IFileStore（本地或 WebDAV，两者都只认相对根的路径）。</param>
         /// <param name="journalDir">相对根的目录名（已由调用方去掉首尾斜杠）。</param>
-        /// <param name="linkBase">链接前缀（webdav.url/root/journal_dir）；拼不出来传 null ⇒ 整行省略。</param>
-        /// <param name="naming">卡P2 命名口径：<c>day</c> = 一天一文件；其它（含 null）= event。</param>
-        /// <param name="body">卡P2 正文口径：<c>body</c> = 直接作正文；其它（含 null）= note。</param>
-        /// <param name="backend">
-        /// 卡P3 落盘后端：<c>webdav</c> = 元信息写 <c>- 链接：</c> 前缀行；其它（含 null）= <c>local</c>，
-        /// 写 <c>- 本地：`绝对路径`</c>。只影响那一行文本，读写都走 <paramref name="store"/>。
-        /// </param>
+        /// <param name="linkBase">已废弃（原「- 链接：」行的前缀），保留参数只为不动调用方。</param>
+        /// <param name="naming">已废弃（journal_naming）：日记恒为一天一文件，读侧不看它。</param>
+        /// <param name="body">已废弃（journal_body）：读侧不看它。</param>
+        /// <param name="backend">落盘后端，只影响条目 <c>Backend</c> 字段（点击时选哪个 store）。</param>
         public MdJournalSource(IFileStore store, string journalDir, string linkBase,
                                string naming = null, string body = null, string backend = null)
         {
@@ -124,11 +79,6 @@ namespace QuickNote.Cs.Services
             _store = store;
             _dir = NormalizeDir(journalDir);
             _backend = string.IsNullOrWhiteSpace(backend) ? "local" : backend.Trim().ToLowerInvariant();
-            _linkBase = string.IsNullOrWhiteSpace(linkBase) ? null : linkBase.TrimEnd('/');
-            // 非法值在配置层已经 Warn 并回落；这里只做防御性判断（不重复刷日志）
-            _dayMode = string.Equals((naming ?? string.Empty).Trim(), NamingDay, StringComparison.OrdinalIgnoreCase);
-            _bodyMode = string.Equals((body ?? string.Empty).Trim(), BodyBody, StringComparison.OrdinalIgnoreCase);
-            _webDavBackend = string.Equals((backend ?? string.Empty).Trim(), BackendWebDav, StringComparison.OrdinalIgnoreCase);
         }
 
         /// <summary>本地根下的实际目录（selftest 断言文件落点用；目录名空 = 根本身）。</summary>
@@ -138,7 +88,7 @@ namespace QuickNote.Cs.Services
         }
 
         // ============================================================
-        // 列表
+        // 列表（md → 事件）
         // ============================================================
         public async Task<PanelQueryResult> ListAsync(DateTime from, DateTime to)
         {
@@ -178,7 +128,7 @@ namespace QuickNote.Cs.Services
                     Log.Warn("journal 列表：读取失败 " + entry.Path + "：" + ex.Message);
                 }
 
-                // 2026-11-28：front matter 的 qn-date 优先（「绑定到日期」入口写的就是它）。
+                // front matter 的 qn-date 优先（「绑定到日期」入口写的就是它）。
                 // 这样同一个文件可以从文件名那天挪到任意一天，而不必改名。
                 string fmDate = MdFrontMatter.Read(text, "qn-date");
                 if (!string.IsNullOrWhiteSpace(fmDate))
@@ -192,17 +142,17 @@ namespace QuickNote.Cs.Services
                 }
 
                 string dateText = date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-                // 2026-11-28：条目要记住自己来自哪个 md（面板点击 → 打开它）
+                // 条目要记住自己来自哪个 md（面板点击 → 打开它）
                 string mdPath = entry.Path;
 
-                // 卡P2 一天一文件：一个文件里可能有多条 ⇒ 按条目分别产出事件
+                // 一天一文件：一个文件里可能有多条 ⇒ 按条目分别产出事件
                 if (dayMatch.Success)
                 {
                     int before = events.Count;
                     AddDayEntries(events, text, dateText, mdPath, _backend);
                     if (events.Count > before) continue;
 
-                    // 没有条目小锚（用户手写/别的工具生成）⇒ 按单条兜底，uid 用文件锚
+                    // 没有条目小锚（日记本体 / 用户手写 / 别的工具生成）⇒ 按单条兜底，uid 用文件锚
                     string dayUid = ReadUid(text);
                     if (string.IsNullOrEmpty(dayUid)) dayUid = "qn-local:" + dateText;
 
@@ -284,9 +234,18 @@ namespace QuickNote.Cs.Services
         }
 
         // ============================================================
-        // 新建（含幂等）
+        // 新建：**不再落盘**
         // ============================================================
-        public async Task<string> CreateAsync(string date, string summary, string calendarId)
+
+        /// <summary>
+        /// 卡AA：事件 → md 的落盘已整体删除。这里保留一个**明确不写盘**的兼容壳：
+        /// <see cref="IPanelEventSource"/> 要求这个方法，日历层（<see cref="PanelCalendarSource"/>）
+        /// 也仍用它拿 uid 去建日历事件 —— 那条路是对的（事件归日历），错的只是"顺手写一个 md"。
+        ///
+        /// 返回的仍是历史口径的 <c>qn-local:&lt;date&gt;-&lt;slug&gt;</c>（uid 稳定，跨设备同一天同标题一致），
+        /// 但**一个字节都不写**：日记只由主窗「今日日记」按钮按天创建。
+        /// </summary>
+        public Task<string> CreateAsync(string date, string summary, string calendarId)
         {
             DateTime day;
             if (!TryParseDate(date, out day))
@@ -298,171 +257,15 @@ namespace QuickNote.Cs.Services
             if (title.Length == 0) title = EmptySlug;
 
             string dateText = day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-            string slug = Slugify(title);
-            string uid = "qn-local:" + dateText + "-" + slug;
-            string now = DateTime.Now.ToString("yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture);
+            string uid = "qn-local:" + dateText + "-" + Slugify(title);
 
-            // 卡P2：一天一文件（文件名不带 slug，slug 只用于 uid 与标题行）
-            if (_dayMode) return await CreateDayAsync(day, dateText, title, uid, now).ConfigureAwait(true);
-
-            // 1) 同 uid 已存在（含用户改过文件名的情况）⇒ 只刷新 updated，不新建
-            string existingPath = await FindByUidAsync(uid).ConfigureAwait(true);
-            if (existingPath != null)
-            {
-                try
-                {
-                    string oldText = await _store.ReadTextAsync(existingPath).ConfigureAwait(true);
-                    string touched = TouchAnchor(oldText, uid, now);
-                    if (touched != null && !string.Equals(touched, oldText, StringComparison.Ordinal))
-                    {
-                        await _store.WriteTextAsync(existingPath, touched).ConfigureAwait(true);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    Log.Warn("journal 幂等更新失败（返回原 uid）：" + existingPath + "：" + ex.Message);
-                    throw;
-                }
-                return uid;
-            }
-
-            // 2) 新文件：先确保目录，再避让同名
-            await EnsureDirAsync().ConfigureAwait(true);
-            string fileName = await PickFileNameAsync(dateText, slug).ConfigureAwait(true);
-            string relativePath = Combine(_dir, fileName);
-
-            string content = BuildContent(dateText, day, title, uid, fileName, now);
-            await _store.WriteTextAsync(relativePath, content).ConfigureAwait(true);
-
-            Log.Info("journal 新建：" + relativePath + " uid=" + uid);
-            return uid;
-        }
-
-        /// <summary>
-        /// 卡P2 一天一文件：<c>&lt;date&gt;.md</c>。同一天第二次记就追加，
-        /// 文件级 <c>qn-journal</c> 锚只留一条（updated= 刷新），每条自己带 <c>qn-entry</c> 小锚。
-        /// </summary>
-        private async Task<string> CreateDayAsync(DateTime day, string dateText, string title, string uid, string now)
-        {
-            string fileName = dateText + ".md";
-            string relativePath = Combine(_dir, fileName);
-
-            await EnsureDirAsync().ConfigureAwait(true);
-
-            string existing = null;
-            try
-            {
-                existing = await _store.ReadTextAsync(relativePath).ConfigureAwait(true);
-            }
-            catch (FileNotFoundException) { existing = null; }
-            catch (DirectoryNotFoundException) { existing = null; }
-
-            if (existing != null)
-            {
-                // 同一 uid 再记 ⇒ 不新增条目，只刷文件锚的 updated=
-                if (ContainsUid(existing, uid))
-                {
-                    string touched = TouchFileAnchor(existing, now);
-                    if (touched != null && !string.Equals(touched, existing, StringComparison.Ordinal))
-                    {
-                        await _store.WriteTextAsync(relativePath, touched).ConfigureAwait(true);
-                    }
-                    Log.Info("journal 幂等更新（一天一文件）：" + relativePath + " uid=" + uid);
-                    return uid;
-                }
-
-                // 新条目：追加到同一个文件，条目之间用空行 + --- + 空行 分隔
-                string appended = TrimTrailingNewlines(existing)
-                                  + "\n\n---\n\n"
-                                  + BuildDayEntry(dateText, day, title, uid, fileName, now);
-                appended = TouchFileAnchor(appended, now);
-                await _store.WriteTextAsync(relativePath, appended).ConfigureAwait(true);
-
-                Log.Info("journal 追加（一天一文件）：" + relativePath + " uid=" + uid);
-                return uid;
-            }
-
-            string content = BuildDayHeader(uid, now)
-                             + BuildDayEntry(dateText, day, title, uid, fileName, now);
-            await _store.WriteTextAsync(relativePath, content).ConfigureAwait(true);
-
-            Log.Info("journal 新建（一天一文件）：" + relativePath + " uid=" + uid);
-            return uid;
-        }
-
-        private async Task EnsureDirAsync()
-        {
-            bool ok;
-            try
-            {
-                ok = await _store.MkDirAsync(_dir).ConfigureAwait(true);
-            }
-            catch (Exception ex)
-            {
-                Log.Warn("journal 目录创建失败：" + _dir + "：" + ex.Message);
-                throw;
-            }
-
-            // 卡P3：WebDAV 的 MKCOL 在父目录不存在时返回 false（本地实现永不为 false）。
-            // 这个失败必须报出来 —— 静默继续会让后面的 PUT 失败得莫名其妙。
-            if (!ok)
-            {
-                throw new IOException("journal 目录创建失败（MkDir 返回 false）：" + _dir);
-            }
-        }
-
-        /// <summary>在目录里找一个锚点 uid 等于 <paramref name="uid"/> 的文件（相对路径）。</summary>
-        private async Task<string> FindByUidAsync(string uid)
-        {
-            IReadOnlyList<FileEntry> entries = await ListDirAsync().ConfigureAwait(true);
-            if (entries == null) return null;
-
-            for (int i = 0; i < entries.Count; i++)
-            {
-                FileEntry entry = entries[i];
-                if (entry == null || entry.IsDirectory) continue;
-                if (!FileNamePattern.IsMatch(entry.Name ?? string.Empty)) continue;
-
-                try
-                {
-                    string text = await _store.ReadTextAsync(entry.Path).ConfigureAwait(true);
-                    string found = ReadUid(text);
-                    if (string.Equals(found, uid, StringComparison.Ordinal)) return entry.Path;
-                }
-                catch (Exception ex)
-                {
-                    Log.Warn("journal 查重：读取失败 " + entry.Path + "：" + ex.Message);
-                }
-            }
-            return null;
-        }
-
-        /// <summary>同一天同 slug 撞名 ⇒ <c>-2</c>、<c>-3</c>…（不覆盖别人的文件）。</summary>
-        private async Task<string> PickFileNameAsync(string dateText, string slug)
-        {
-            IReadOnlyList<FileEntry> entries = await ListDirAsync().ConfigureAwait(true);
-            var taken = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            if (entries != null)
-            {
-                for (int i = 0; i < entries.Count; i++)
-                {
-                    if (entries[i] == null || entries[i].IsDirectory) continue;
-                    taken.Add(entries[i].Name ?? string.Empty);
-                }
-            }
-
-            string candidate = dateText + "-" + slug + ".md";
-            int n = 2;
-            while (taken.Contains(candidate))
-            {
-                candidate = dateText + "-" + slug + "-" + n.ToString(CultureInfo.InvariantCulture) + ".md";
-                n++;
-            }
-            return candidate;
+            Log.Warn("journal：事件不再落盘（md 写侧已删除），仅返回 uid=" + uid
+                     + "；日记请用主窗「今日日记」按钮（一天一个 <date>.md）");
+            return Task.FromResult(uid);
         }
 
         // ============================================================
-        // 文本解析 / 生成
+        // 文本解析
         // ============================================================
 
         internal static string ReadUid(string text)
@@ -505,32 +308,14 @@ namespace QuickNote.Cs.Services
             return null;
         }
 
-        /// <summary>把锚点行整块重写成 <c>uid + created(原值) + updated(现在)</c>；找不到锚点返回 null。</summary>
-        internal static string TouchAnchor(string text, string uid, string now)
-        {
-            if (string.IsNullOrEmpty(text)) return null;
-
-            Match anchor = AnchorPattern.Match(text);
-            if (!anchor.Success) return null;
-
-            string body = anchor.Value;
-            Match uidMatch = AnchorUidPattern.Match(body);
-            if (!uidMatch.Success || !string.Equals(uidMatch.Groups[1].Value.Trim(), uid, StringComparison.Ordinal))
-            {
-                return null;
-            }
-
-            Match createdMatch = CreatedPattern.Match(body);
-            string created = createdMatch.Success ? createdMatch.Groups[1].Value.Trim() : now;
-
-            string replacement = "<!-- qn-journal: uid=" + uid + " created=" + created + " updated=" + now + " -->";
-            return text.Substring(0, anchor.Index) + replacement + text.Substring(anchor.Index + anchor.Length);
-        }
-
         /// <summary>
         /// slug 规则（设计稿 §5，逐条可测）：
         /// 去掉 <c>\ / : * ? " &lt; &gt; |</c> 与控制字符 → 空白压成 <c>-</c> → 连续 <c>-</c> 合一 →
         /// 去首尾空白/句点/横线 → 截 60 字符 → 空则 <c>无题</c>。
+        ///
+        /// 卡AA：写侧删除后它仍有两处读侧用途 —— 历史 <c>-&lt;slug&gt;.md</c> 的路径推导
+        /// （<see cref="PanelCalendarSource"/>）与日历事件 DESCRIPTION 里指向的那个 md 文件名；
+        /// 两边必须同源，否则旧文件的链接会指错。
         /// </summary>
         internal static string Slugify(string text)
         {
@@ -558,81 +343,8 @@ namespace QuickNote.Cs.Services
             return s.Length == 0 ? EmptySlug : s;
         }
 
-        private string BuildContent(string dateText, DateTime day, string title,
-                                    string uid, string fileName, string now)
-        {
-            var sb = new StringBuilder();
-            sb.Append("# ").Append(dateText).Append(' ').Append(Weekday(day)).Append(" · ").Append(title).Append("\n\n");
-            sb.Append("- 时间：全天\n");
-            sb.Append("- 日历：").Append(title).Append('\n');
-            sb.Append("- UID：`").Append(uid).Append("`\n");
-
-            AppendLinkLine(sb, fileName);
-
-            sb.Append('\n');
-            sb.Append("<!-- qn-journal: uid=").Append(uid)
-              .Append(" created=").Append(now)
-              .Append(" updated=").Append(now)
-              .Append(" -->\n\n");
-            AppendBody(sb, title);
-            return sb.ToString();
-        }
-
         /// <summary>
-        /// 卡P2 正文段：<c>note</c>（默认）= <c>## 备注</c> 小节；<c>body</c> = 直接写在锚点后的正文。
-        /// 默认分支与卡P 逐字节一致（<c>## 备注\n\n</c> + 标题 + <c>\n</c>）。
-        /// </summary>
-        private void AppendBody(StringBuilder sb, string title)
-        {
-            if (_bodyMode)
-            {
-                sb.Append(title).Append('\n');
-                return;
-            }
-
-            sb.Append("## 备注\n\n");
-            sb.Append(title).Append('\n');
-        }
-
-        /// <summary>
-        /// 卡P2 一天一文件的文件头：文件级 <c>qn-journal</c> 锚（只此一条，uid 取首条；
-        /// updated= 随每次写更新），后面紧跟首条条目。
-        /// </summary>
-        private static string BuildDayHeader(string uid, string now)
-        {
-            var sb = new StringBuilder();
-            sb.Append("<!-- qn-journal: uid=").Append(uid)
-              .Append(" created=").Append(now)
-              .Append(" updated=").Append(now)
-              .Append(" -->\n\n");
-            return sb.ToString();
-        }
-
-        /// <summary>
-        /// 卡P2 一天一文件里的一个条目：标题行 + 四个元信息 + 条目小锚 + 正文。
-        /// 标题行保留 slug 语义的「日期 周X · 标题」，文件名不带 slug。
-        /// </summary>
-        private string BuildDayEntry(string dateText, DateTime day, string title,
-                                     string uid, string fileName, string now)
-        {
-            var sb = new StringBuilder();
-            sb.Append("# ").Append(dateText).Append(' ').Append(Weekday(day)).Append(" · ").Append(title).Append("\n\n");
-            sb.Append("- 时间：全天\n");
-            sb.Append("- 日历：").Append(title).Append('\n');
-            sb.Append("- UID：`").Append(uid).Append("`\n");
-
-            AppendLinkLine(sb, fileName);
-
-            sb.Append('\n');
-            sb.Append("<!-- qn-entry: uid=").Append(uid)
-              .Append(" created=").Append(now)
-              .Append(" -->\n\n");
-            AppendBody(sb, title);
-            return sb.ToString();
-        }
-
-        /// <summary>
-        /// 卡P2 列表用：把一个 <c>&lt;date&gt;.md</c> 拆成多条事件（按 <c>---</c> 分隔 + 条目小锚定界）。
+        /// 列表用：把一个 <c>&lt;date&gt;.md</c> 拆成多条事件（按 <c>---</c> 分隔 + 条目小锚定界）。
         /// 没有小锚的块直接跳过（调用方会按单条兜底）。
         /// </summary>
         private static void AddDayEntries(List<PanelEventItem> events, string text, string dateText, string mdPath, string backend)
@@ -667,94 +379,6 @@ namespace QuickNote.Cs.Services
                     Backend = backend,
                     RelPath = mdPath
                 });
-            }
-        }
-
-        /// <summary>去掉结尾的换行（追加时保证「一条条目 = 一个完整块 + 单个换行」）。</summary>
-        private static string TrimTrailingNewlines(string text)
-        {
-            if (string.IsNullOrEmpty(text)) return string.Empty;
-            return text.TrimEnd('\r', '\n');
-        }
-
-        /// <summary>
-        /// 文件里是否已有该 uid：优先按 <c>qn-entry</c> 小锚判（条目级幂等）；
-        /// 一个条目小锚都没有（用户手写/别的工具生成）时才退回文件级锚。
-        /// </summary>
-        internal static bool ContainsUid(string text, string uid)
-        {
-            if (string.IsNullOrEmpty(text) || string.IsNullOrEmpty(uid)) return false;
-
-            bool hasEntryAnchors = false;
-            Match anchor = EntryAnchorPattern.Match(text);
-            while (anchor.Success)
-            {
-                hasEntryAnchors = true;
-                Match uidMatch = AnchorUidPattern.Match(anchor.Value);
-                if (uidMatch.Success
-                    && string.Equals(uidMatch.Groups[1].Value.Trim(), uid, StringComparison.Ordinal))
-                {
-                    return true;
-                }
-                anchor = anchor.NextMatch();
-            }
-
-            if (hasEntryAnchors) return false;
-            return string.Equals(ReadUid(text), uid, StringComparison.Ordinal);
-        }
-
-        /// <summary>无条件刷新文件级锚的 <c>updated=</c>（保留原 uid/created）；找不到锚点返回 null。</summary>
-        internal static string TouchFileAnchor(string text, string now)
-        {
-            if (string.IsNullOrEmpty(text)) return null;
-
-            Match anchor = AnchorPattern.Match(text);
-            if (!anchor.Success) return null;
-
-            Match uidMatch = AnchorUidPattern.Match(anchor.Value);
-            if (!uidMatch.Success) return null;
-
-            string uid = uidMatch.Groups[1].Value.Trim();
-            Match createdMatch = CreatedPattern.Match(anchor.Value);
-            string created = createdMatch.Success ? createdMatch.Groups[1].Value.Trim() : now;
-
-            string replacement = "<!-- qn-journal: uid=" + uid + " created=" + created + " updated=" + now + " -->";
-            return text.Substring(0, anchor.Index) + replacement + text.Substring(anchor.Index + anchor.Length);
-        }
-
-        /// <summary>
-        /// 卡P3 元信息里的落点行（**按真实后端**拼，拼不出来就整行省略）：
-        ///   · webdav ⇒ <c>- 链接：&lt;webdav.url&gt;/&lt;root&gt;/&lt;journal_dir&gt;/&lt;文件名&gt;</c>（此时链接是真的）；
-        ///   · local  ⇒ <c>- 本地：`&lt;绝对路径&gt;`</c>（不再拼一个指向 NAS 的假 http 链接）。
-        /// </summary>
-        private void AppendLinkLine(StringBuilder sb, string fileName)
-        {
-            if (_webDavBackend)
-            {
-                if (_linkBase == null) return;
-                sb.Append("- 链接：").Append(_linkBase).Append('/').Append(fileName).Append('\n');
-                return;
-            }
-
-            string absolute = BuildLocalPath(fileName);
-            if (absolute == null) return;
-            sb.Append("- 本地：`").Append(absolute).Append("`\n");
-        }
-
-        /// <summary>local 后端的落点：&lt;store 根&gt;/&lt;journal_dir&gt;/&lt;文件名&gt; 的绝对路径（取不到返回 null）。</summary>
-        private string BuildLocalPath(string fileName)
-        {
-            string root = _store == null ? null : _store.Root;
-            if (string.IsNullOrWhiteSpace(root)) return null;
-
-            try
-            {
-                return Path.GetFullPath(Path.Combine(root, Combine(_dir, fileName)));
-            }
-            catch (Exception ex)
-            {
-                Log.Warn("journal 绝对路径拼接失败（链接行省略）：" + fileName + "：" + ex.Message);
-                return null;
             }
         }
 

@@ -93,6 +93,9 @@ namespace QuickNote.Cs.Views
         private HotkeyPage _hotkey;
         private EditorPage _editor;
         private DiagPage _diag;
+        private RemoteSearchPage _remoteSearch;
+        /// <summary>卡AB：配置备份/还原页（挂 Footer；本页自己要发起导出/还原，需要配置引用）。</summary>
+        private BackupPage _backup;
 
         /// <summary>保存成功（已写盘）后触发；宿主在这里把字号/换行/树位置即时应用。</summary>
         public event Action Saved;
@@ -154,6 +157,10 @@ namespace QuickNote.Cs.Views
             _editor = new EditorPage();
             _diag = new DiagPage();
             _appearance = new AppearancePage();
+            _remoteSearch = new RemoteSearchPage();
+            // 卡AB：备份页要自己发起导出/还原，注入同一份配置对象（其余页仍是纯控件、由窗口读写）
+            _backup = new BackupPage();
+            _backup.Config = _config;
 
             // 删除目标的逻辑归窗口（列表归窗口所有），页面只转发点击
             _append.DeleteRequested += DeleteSelectedTargets;
@@ -167,7 +174,7 @@ namespace QuickNote.Cs.Views
             RefreshThemeList(_config == null ? null : _config.PreviewTheme);
 
             Nav.SetPageProviderService(
-                new PageProvider(_local, _append, _hotkey, _editor, _diag, _appearance));
+                new PageProvider(_local, _append, _hotkey, _editor, _diag, _appearance, _remoteSearch, _backup));
         }
 
         /// <summary>把构造好的五个页面实例交给 NavigationView（按类型取，保证切页复用同一个实例）。</summary>
@@ -266,12 +273,8 @@ namespace QuickNote.Cs.Views
         private TextBox CalDavUserBox { get { return _local == null ? null : _local.CalDavUserBox; } }
         private TextBox CalDavPasswordBox { get { return _local == null ? null : _local.CalDavPasswordBox; } }
         private TextBox WebDavRootBox { get { return _local == null ? null : _local.WebDavRootBox; } }
-        /// <summary>卡P：日志目录（journal_dir）。</summary>
+        /// <summary>卡AA：日记目录（journal_dir）。</summary>
         private TextBox JournalDirBox { get { return _local == null ? null : _local.JournalDirBox; } }
-        /// <summary>卡P2：文件名口径（journal_naming，索引 0=event / 1=day）。</summary>
-        private ComboBox JournalNamingBox { get { return _local == null ? null : _local.JournalNamingBox; } }
-        /// <summary>卡P2：正文口径（journal_body，索引 0=note / 1=body）。</summary>
-        private ComboBox JournalBodyBox { get { return _local == null ? null : _local.JournalBodyBox; } }
         /// <summary>卡P3：落盘后端（journal_backend，索引 0=local / 1=webdav）。</summary>
         private ComboBox JournalBackendBox { get { return _local == null ? null : _local.JournalBackendBox; } }
         /// <summary>卡T：日历层（calendar_backend，索引 0=none / 1=local / 2=caldav）。</summary>
@@ -377,13 +380,7 @@ namespace QuickNote.Cs.Views
                      + " caldav.id=" + (CalendarIdBox == null ? -1 : (CalendarIdBox.Text ?? string.Empty).Length));
             WebDavRootBox.Text = _config.WebDavRoot ?? string.Empty;
             if (JournalDirBox != null) JournalDirBox.Text = _config.JournalDir ?? string.Empty;
-            // 卡P2：两个下拉（0 = 默认口径；非法值在配置层已回落，这里再兜一次）
-            if (JournalNamingBox != null)
-                JournalNamingBox.SelectedIndex =
-                    string.Equals(QuickNoteConfig.NormalizeJournalNaming(_config.JournalNaming), "day", StringComparison.Ordinal) ? 1 : 0;
-            if (JournalBodyBox != null)
-                JournalBodyBox.SelectedIndex =
-                    string.Equals(QuickNoteConfig.NormalizeJournalBody(_config.JournalBody), "body", StringComparison.Ordinal) ? 1 : 0;
+            // 卡AA：journal_naming / journal_body 两个下拉已删除（键保留在配置里，不再影响行为）
             // 卡P3：落盘后端（0 = local 默认；1 = webdav）
             if (JournalBackendBox != null)
                 JournalBackendBox.SelectedIndex =
@@ -455,6 +452,9 @@ namespace QuickNote.Cs.Views
                 RefreshThemeList(_config.PreviewTheme);
                 _appearance.TabColorByKind = _config.TabColorByKind;
             }
+
+            // 卡AB：备份/还原页（远端路径 / 保留份数 / 是否含凭据 / 上次导出）
+            if (_backup != null) _backup.LoadFromConfig(_config);
 
             TempCacheInfo.Text = "临时缓存：" + _config.TempEntries.Count
                                  + " 条（由程序自动维护，不在此编辑）";
@@ -780,11 +780,9 @@ namespace QuickNote.Cs.Views
                          + (string.IsNullOrEmpty(_config.CalDavDefaultId) ? "<空>" : _config.CalDavDefaultId));
             }
             _config.WebDavRoot = (WebDavRootBox.Text ?? string.Empty).Trim();
-            // 卡P：journal_dir 空 = 不启用（保留原样，只规范斜杠）
+            // 卡AA：journal_dir 空 = 不启用日记（保留原样，只规范斜杠）
             _config.JournalDir = QuickNoteConfig.NormalizeJournalDir(JournalDirBox == null ? null : JournalDirBox.Text);
-            // 卡P2：两个下拉的索引就是取值（0 默认 / 1 备选）
-            _config.JournalNaming = (JournalNamingBox != null && JournalNamingBox.SelectedIndex == 1) ? "day" : "event";
-            _config.JournalBody = (JournalBodyBox != null && JournalBodyBox.SelectedIndex == 1) ? "body" : "note";
+            // 卡AA：journal_naming / journal_body 已废弃 —— 保存时不再从界面取值，键原样写回（旧配置不报错）
             // 卡P3：索引就是取值（0 = local / 1 = webdav）
             _config.JournalBackend = (JournalBackendBox != null && JournalBackendBox.SelectedIndex == 1) ? "webdav" : "local";
             // 卡T：日历层（索引就是取值：0 = none / 1 = local / 2 = caldav）+ 日历 id
@@ -846,6 +844,14 @@ namespace QuickNote.Cs.Views
                 _config.PreviewTheme = QuickNoteConfig.NormalizePreviewTheme(_appearance.SelectedThemeName);
                 _config.TabColorByKind = _appearance.TabColorByKind;
             }
+
+            // 卡AB：备份节（主口令不在这里 —— 它只在导出/还原那一刻从 PasswordBox 现取）
+            if (_backup != null)
+            {
+                _config.BackupRemotePath = _backup.RemotePath;
+                _config.BackupIncludeSecrets = _backup.IncludeSecrets;
+                _config.BackupKeepLocalCopies = _backup.KeepLocalCopies;
+            }
         }
 
         // ---------------------------------------------------------------- 控件事件
@@ -860,6 +866,9 @@ namespace QuickNote.Cs.Views
                 MessageBox.Show(this, error, "设置", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
+
+            // 卡Z：整份配置重写不含 remote_search，保存后补写这一个节点
+            if (_remoteSearch != null) _remoteSearch.PersistSelection();
             Close();
         }
 
@@ -1171,18 +1180,15 @@ namespace QuickNote.Cs.Views
                 case "webdav.root":
                     return WebDavRootBox == null ? null : (WebDavRootBox.Text ?? string.Empty);
 
-                // 卡P：日志目录 / 事件源（journal_source 只读，值来自配置）
+                // 卡AA：日记目录（journal_naming / journal_body 已废弃，界面不再有这两个下拉）
                 case "journal_dir":
                     return JournalDirBox == null ? null : (JournalDirBox.Text ?? string.Empty);
                 case "journal_source":
                     return QuickNoteConfig.NormalizeJournalSource(_config.JournalSource);
-                // 卡P2：两个下拉的当前值（索引 → 契约字符串）
                 case "journal_naming":
-                    if (JournalNamingBox == null) return null;
-                    return JournalNamingBox.SelectedIndex == 1 ? "day" : "event";
+                    return QuickNoteConfig.NormalizeJournalNaming(_config.JournalNaming);
                 case "journal_body":
-                    if (JournalBodyBox == null) return null;
-                    return JournalBodyBox.SelectedIndex == 1 ? "body" : "note";
+                    return QuickNoteConfig.NormalizeJournalBody(_config.JournalBody);
                 // 卡P3：落盘后端
                 case "journal_backend":
                     if (JournalBackendBox == null) return null;
@@ -1310,18 +1316,17 @@ namespace QuickNote.Cs.Views
                     }
                 case "journal_naming":
                     {
-                        if (JournalNamingBox == null) return false;
+                        // 卡AA：键已废弃（不再影响行为）—— 只校验取值并把值记到配置里
                         string want = (value ?? string.Empty).Trim().ToLowerInvariant();
                         if (want != "event" && want != "day") return false;
-                        JournalNamingBox.SelectedIndex = want == "day" ? 1 : 0;
+                        _config.JournalNaming = want;
                         return true;
                     }
                 case "journal_body":
                     {
-                        if (JournalBodyBox == null) return false;
                         string want = (value ?? string.Empty).Trim().ToLowerInvariant();
                         if (want != "note" && want != "body") return false;
-                        JournalBodyBox.SelectedIndex = want == "body" ? 1 : 0;
+                        _config.JournalBody = want;
                         return true;
                     }
                 case "journal_backend":

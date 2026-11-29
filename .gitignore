@@ -32,3 +32,4 @@ card0-skeleton/src/QuickNote.Cs/_cb_out
 **/*_cb_out
 **/caldav-cache.json
 **/bindings.json
+prompt*.txt

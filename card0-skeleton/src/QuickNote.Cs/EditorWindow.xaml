@@ -164,6 +164,11 @@
                            Icon="{ui:SymbolIcon Eye24}"
                            Appearance="Transparent" Padding="10,4" Margin="0,0,2,0"
                            Click="OnPreviewClick" />
+                <!-- 卡AA：日记是「一天一个 md」，按需创建 —— 只有一个按钮，没有定时器、不补建 -->
+                <ui:Button x:Name="TodayDiaryButton" Content="今日日记"
+                           Appearance="Transparent" Padding="10,4" Margin="0,0,2,0"
+                           Click="OnTodayDiaryClick"
+                           ToolTip="打开今天的日记（没有就按模板建一个；已有的一个字节都不改）" />
                 <ui:Button x:Name="SettingsButton" Content="设置"
                            Icon="{ui:SymbolIcon Settings24}"
                            Appearance="Transparent" Padding="10,4"

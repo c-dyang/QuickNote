@@ -139,6 +139,14 @@ namespace QuickNote.Cs.Services
         /// <summary>py 版 DEFAULT_TEMPLATE 逐字对齐（不要改空白与破折号）。</summary>
         public const string DefaultTemplate = "────────── %date% %time% ──────────\n%content%%meta%";
 
+        /// <summary>
+        /// 日记骨架（一天一页）：**不是**追加模板 —— 追加模板是「时间戳 + 来源 + 摘录正文块」，
+        /// 往目标笔记里塞一段；日记是一天的页面骨架（日期标题 + 章节）。两者配置键分开
+        /// （<c>diary_template</c> / <c>template</c>），不要互相复用。
+        /// <c>{date}</c> / <c>{weekday}</c> 由 <see cref="DailyNoteService.BuildContent"/> 替换。
+        /// </summary>
+        public const string DefaultDiaryTemplate = "# {date} {weekday}\n\n## 今天\n\n## 待办\n";
+
         private const string UrlSeparator = "\n---URL---\n";
         private const int CaptureTimeoutMs = 4000;
 
