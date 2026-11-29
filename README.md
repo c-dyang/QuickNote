@@ -7,7 +7,7 @@ Windows 原生（WPF / .NET Framework 4.8），8 MB 单 exe，免安装。
 ![platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D4)
 ![runtime](https://img.shields.io/badge/runtime-.NET%20Framework%204.8-512BD4)
 ![size](https://img.shields.io/badge/download-8.2%20MB%20zip-success)
-![selftest](https://img.shields.io/badge/regression%20assertions-250%2B-brightgreen)
+![selftest](https://img.shields.io/badge/regression%20assertions-240%2B-brightgreen)
 ![license](https://img.shields.io/badge/license-MIT-blue)
 
 ![主窗](docs/images/main-window.png)
@@ -97,7 +97,7 @@ QuickNote 把这两个入口都压到最小：
 
 ### 工程质量
 
-- **250+ 条回归断言**，`build 0 错误 + 全绿` 才发版
+- **240+ 条回归断言**，`build 0 错误 + 全绿` 才发版
 - 每次改动都跑真实 UI 自检（热键、面板、保存、退出、恢复都是被测项）
 
 ## 快速开始
@@ -168,4 +168,4 @@ dotnet test card2-webdav/FileStore.sln -c Release       # 本地 / WebDAV 同构
 
 ### English in one paragraph
 
-QuickNote is a small native Windows workspace (WPF, .NET Framework 4.8) that puts two things in one shell: **a WebDAV file workspace** — browse and edit Markdown that lives on your WebDAV server directly, no drive mapping and no full-library sync client — and **a lightweight timeline** — open today's calendar events and add/edit them without launching a calendar suite. Time organizes events, Markdown carries the content, local disk and WebDAV hold the bytes. ~76 MB private memory, single 8 MB exe, 250+ regression assertions gating every release.
+QuickNote is a small native Windows workspace (WPF, .NET Framework 4.8) that puts two things in one shell: **a WebDAV file workspace** — browse and edit Markdown that lives on your WebDAV server directly, no drive mapping and no full-library sync client — and **a lightweight timeline** — open today's calendar events and add/edit them without launching a calendar suite. Time organizes events, Markdown carries the content, local disk and WebDAV hold the bytes. ~76 MB private memory, single 8 MB exe, 240+ regression assertions gating every release.
