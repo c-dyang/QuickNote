@@ -1,4 +1,4 @@
-// ============================================================
+﻿// ============================================================
 // QuickNote.Cs · 群晖 File Station 加速层（卡Z，默认不启用）
 //
 // 只走 SYNO.FileStation.Search / List，不走 SYNO.Finder.*（Universal Search 的索引在本机是空库，
@@ -365,7 +365,7 @@ namespace QuickNote.Cs.Services.Accelerators
             _authApi = auth ?? new Endpoint { Path = "auth.cgi", Version = 3, RequestFormat = "FORM" };
             _discovered = true;
             Log.Info("SynologyFileStationSearch：Search=" + _searchApi.Path + " v" + _searchApi.Version
-                     + " " + _searchApi.RequestFormat + "；List=" + _listApi.Path + " v" + _listApi.Version);
+                     + "；List=" + _listApi.Path + " v" + _listApi.Version);
         }
 
         /// <summary>
@@ -629,12 +629,9 @@ namespace QuickNote.Cs.Services.Accelerators
         {
             var uri = new Uri(_baseUrl + "/webapi/" + endpoint.Path.TrimStart('/'));
 
-            if (string.Equals(endpoint.RequestFormat, "JSON", StringComparison.OrdinalIgnoreCase))
-            {
-                string json = BuildJson(form);
-                return _transport.PostAsync(uri, json, true, ct);
-            }
-
+            // 永远 form-encoded。API.Info 里的 requestFormat 描述的是「响应/可接受格式」，不是请求体编码：
+            // FileStation.Search 的 requestFormat 是 JSON，若照着它发 JSON body，DSM 一律回 code=101
+            // （实测对照：同一 sid，form → taskid 正常；JSON → {"error":{"code":101}}）。
             var sb = new StringBuilder();
             foreach (KeyValuePair<string, string> pair in form)
             {
@@ -647,21 +644,6 @@ namespace QuickNote.Cs.Services.Accelerators
         private void AddSid(Dictionary<string, string> form)
         {
             if (!string.IsNullOrEmpty(_sid)) form["_sid"] = _sid;
-        }
-
-        private static string BuildJson(Dictionary<string, string> form)
-        {
-            var sb = new StringBuilder("{");
-            bool first = true;
-            foreach (KeyValuePair<string, string> pair in form)
-            {
-                if (!first) sb.Append(',');
-                first = false;
-                sb.Append('"').Append(pair.Key).Append("\":\"")
-                  .Append((pair.Value ?? string.Empty).Replace("\\", "\\\\").Replace("\"", "\\\""))
-                  .Append('"');
-            }
-            return sb.Append('}').ToString();
         }
 
         private static bool IsSuccess(string json, out int code)
