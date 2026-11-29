@@ -20,8 +20,8 @@
 
 | 服务 | 地址 | 账号 |
 |---|---|---|
-| CalDAV | `http://192.168.0.13:5000/caldav.php/423cdy/` | `423cdy`（= DSM 账号） |
-| WebDAV | `http://192.168.0.13:5005`，root `Webdavmini/Notes` | `driveto`（**≠ DSM 账号**） |
+| CalDAV | `http://192.168.0.13:5000/caldav.php/<用户名>/` | DSM 账号 |
+| WebDAV | `http://192.168.0.13:5005`，root `Webdavmini/Notes` | DSM 账号 |
 
 > ⚠ **5005=WebDAV，5000=CalDAV**。5000 同时是 DSM 管理界面，在 5000 上找 WebDAV 会拿到 405。
 
