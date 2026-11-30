@@ -339,7 +339,14 @@ namespace QuickNote.Cs.Services
             }
 
             if (_ready) return Task.FromResult(true);
-            if (_initTask != null) return _initTask;
+            if (_initTask != null)
+            {
+                if (!_initTask.IsCompleted) return _initTask;
+                // 2026-11-30（卡 qn-panel 收尾）：已结束的**失败**结果不能复用 ——
+                // 否则一次初始化失败后面板永远打不开（只有重启程序才恢复）。
+                if (_initTask.Status == TaskStatus.RanToCompletion && _initTask.Result) return _initTask;
+                _initTask = null;
+            }
 
             _initTask = InitAsync();
             return _initTask;

@@ -349,14 +349,23 @@ namespace QuickNote.Cs.Services
                 }
             }
 
-            PanelQueryResult fresh = await pending.ConfigureAwait(true);
-
-            lock (_gate)
+            PanelQueryResult fresh;
+            try
             {
-                if (ReferenceEquals(_inflight, pending))
+                fresh = await pending.ConfigureAwait(true);
+            }
+            finally
+            {
+                // 2026-11-30（卡 qn-panel 收尾）：失败也必须复位 single-flight。
+                // 否则一次瞬时失败（超时 / 网络抖动）会把 faulted Task 留在 _inflight，
+                // 同一窗口此后每次读取都复用它 ⇒ 面板永远秒失败，只有写操作或重启才清。
+                lock (_gate)
                 {
-                    _inflight = null;
-                    _inflightKey = null;
+                    if (ReferenceEquals(_inflight, pending))
+                    {
+                        _inflight = null;
+                        _inflightKey = null;
+                    }
                 }
             }
             return fresh.Clone();
