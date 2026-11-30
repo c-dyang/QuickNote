@@ -376,7 +376,12 @@ namespace QuickNote.Cs.Services
 
             if (s.Length > SlugMaxLength)
             {
-                s = s.Substring(0, SlugMaxLength).TrimEnd(' ', '-', '.', '\t');
+                // 2026-11-30（卡 20261130-fix-qn low5）：60 是 UTF-16 单元数，直接 Substring 会把
+                // emoji 的代理对切成半个 ⇒ 文件名里出现孤立代理项（Windows 上写盘/比较都不稳）。
+                // 落在代理对中间就退一格，按码点边界截断（文本元素边界同理被代理判断覆盖）。
+                int cut = SlugMaxLength;
+                if (cut > 0 && char.IsHighSurrogate(s[cut - 1])) cut--;
+                s = s.Substring(0, cut).TrimEnd(' ', '-', '.', '\t');
             }
 
             return s.Length == 0 ? EmptySlug : s;

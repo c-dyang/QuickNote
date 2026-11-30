@@ -83,6 +83,11 @@ namespace QuickNote.Cs.Services
         ///
         /// 规则：<c>base</c> 里已经有 scheme，<c>relativePath</c> 非空；拼接后原样返回。
         /// 任一条件不满足 ⇒ 返回 <c>null</c>（**绝不**退化成相对路径 / 无 scheme 的地址）。
+        ///
+        /// 2026-11-30（卡 20261130-fix-qn low4）：<c>relativePath</c> 含 <c>..</c> 段一律返回 <c>null</c>。
+        /// 以前只做 Trim/斜杠归一，<c>../../x.md</c> 会拼出跑出 dav 根的链接（Uri 归一化后指到根外）。
+        /// 取舍：**拒绝**而不是规范化（<c>a/../b</c> 化简成 <c>b</c>）—— 调用方的语义就是
+        /// 「null ⇒ 不写链接」，拒绝比猜用户意图更安全，也避免读侧再解释一次。
         /// </summary>
         internal static string MakeEventUrl(string linkBase, string relativePath)
         {
@@ -90,7 +95,23 @@ namespace QuickNote.Cs.Services
             string p = (relativePath ?? string.Empty).Trim().TrimStart('/').Replace('\\', '/');
             if (b.Length == 0 || p.Length == 0) return null;
             if (b.IndexOf("://", StringComparison.Ordinal) < 0) return null;
+
+            if (HasParentSegment(p)) return null;
+
             return b + "/" + p;
+        }
+
+        /// <summary>路径里是否含 <c>..</c> 段（按 <c>/</c> 切，只看整段；<c>a..b</c> 不算）。</summary>
+        private static bool HasParentSegment(string path)
+        {
+            if (path.IndexOf("..", StringComparison.Ordinal) < 0) return false;
+
+            string[] segments = path.Split('/');
+            for (int i = 0; i < segments.Length; i++)
+            {
+                if (string.Equals(segments[i], "..", StringComparison.Ordinal)) return true;
+            }
+            return false;
         }
 
         /// <summary>

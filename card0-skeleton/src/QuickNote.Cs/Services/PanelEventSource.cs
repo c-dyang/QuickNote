@@ -214,10 +214,16 @@ namespace QuickNote.Cs.Services
             }
 
             // 只给了开始没给结束（endMin <= startMin）⇒ 兜底 +60 分钟，绝不留负时长
+            //
+            // 2026-11-30（卡 20261130-fix-qn low3）：兜底出来的 `s + 60` 也必须**收口在当天**。
+            // 以前 23:00 起的短事件会得到 1499 分钟 ⇒ DTEND 落到次日，面板画成跨天。
+            // 顺序不能反：先夹上限，再保证 e > s（23:59 起时只能把开始往前收，不能越日）。
             allDay = false;
             int s = Clamp(startMin);
             int e = endMin <= s ? s + DefaultDurationMinutes : Clamp(endMin);
-            if (e <= s) e = s + DefaultDurationMinutes;
+            if (e > MinutesPerDay - 1) e = MinutesPerDay - 1;
+            if (e <= s) e = Math.Min(s + DefaultDurationMinutes, MinutesPerDay - 1);
+            if (e <= s) s = Math.Max(0, e - DefaultDurationMinutes);
 
             start = new DateTimeOffset(day.Date, offset).AddMinutes(s);
             end = new DateTimeOffset(day.Date, offset).AddMinutes(e);

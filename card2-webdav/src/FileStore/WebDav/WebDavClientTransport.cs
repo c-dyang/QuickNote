@@ -21,11 +21,28 @@ namespace FileStore.WebDav;
 /// </summary>
 public sealed class WebDavClientTransport : IWebDavTransport, IDisposable
 {
+    /// <summary>
+    /// 2026-11-30（卡 20261130-fix-qn mid1）：单次 LIST 的默认上限。
+    /// WebDAVClient 自带 HttpClient 的 Timeout 是 100 s，且它在 2.2.1 上没有把 Timeout 暴露到
+    /// <c>Client</c> 上（只有上传请求有 set_Timeout）⇒ 公网目录一旦不回话，宿主会被占满 100 s，
+    /// 面板就"锁死"。取 12 s：内网实测单次 4.8 s 上下，留 2 倍余量，又远小于 100 s。
+    /// </summary>
+    internal static readonly TimeSpan DefaultRequestTimeout = TimeSpan.FromSeconds(12);
+
     private readonly IClient _client;
     private readonly string _basePath;
     private readonly bool _ownsClient;
+    private readonly TimeSpan _requestTimeout;
 
     public WebDavClientTransport(string baseUrl, string user, string password)
+        : this(baseUrl, user, password, null)
+    {
+    }
+
+    /// <param name="requestTimeout">
+    /// 单次请求上限；<c>null</c> 用 <see cref="DefaultRequestTimeout"/>（测试会传更短的值）。
+    /// </param>
+    public WebDavClientTransport(string baseUrl, string user, string password, TimeSpan? requestTimeout)
     {
         if (string.IsNullOrWhiteSpace(baseUrl))
         {
@@ -43,6 +60,11 @@ public sealed class WebDavClientTransport : IWebDavTransport, IDisposable
         _client = client;
         _basePath = path;
         _ownsClient = true;
+        _requestTimeout = requestTimeout.GetValueOrDefault(DefaultRequestTimeout);
+        if (_requestTimeout <= TimeSpan.Zero)
+        {
+            _requestTimeout = DefaultRequestTimeout;
+        }
     }
 
     public async Task<WebDavResponse> SendAsync(WebDavRequest request, CancellationToken ct = default)
@@ -90,25 +112,57 @@ public sealed class WebDavClientTransport : IWebDavTransport, IDisposable
     private async Task<WebDavResponse> ListAsync(string url, CancellationToken ct)
     {
         var path = ToPath(url);
-        var items = await _client.List(path, 1, ct).ConfigureAwait(false);
 
-        var children = new List<WebDavChild>();
-        foreach (var item in items)
+        // 2026-11-30（卡 20261130-fix-qn mid1）：把「等 WebDAVClient」这件事本身也设上限。
+        // 只靠传 ct 不成立 —— 协议层收到 ct 后什么时候真的断开由它自己决定，实测仍会等满 100 s；
+        // 这里用 WhenAny 抢跑，到点作废这一轮并返回可识别的 504（上层 EnsureSuccess 会抛
+        // WebDavStoreException(504, List, path)，宿主能立刻报错而不是被占住）。
+        using (var timeoutCancel = CancellationTokenSource.CreateLinkedTokenSource(ct))
+        using (var stopTimer = new CancellationTokenSource())
         {
-            var name = item.DisplayName;
-            if (string.IsNullOrEmpty(name))
+            var listTask = _client.List(path, 1, timeoutCancel.Token);
+            Task timer = Task.Delay(_requestTimeout, stopTimer.Token);
+            Task finished = await Task.WhenAny(listTask, timer).ConfigureAwait(false);
+
+            if (!ReferenceEquals(finished, listTask))
             {
-                continue;
+                timeoutCancel.Cancel();             // 通知协议层尽量断开（它不守也不影响本层的返回时刻）
+                ObserveFault(listTask);             // 迟到的异常不能变成未观察异常
+                ct.ThrowIfCancellationRequested();  // 调用方自己取消 ⇒ 保持 OperationCanceledException 语义
+                return WebDavResponse.Status(504);
             }
 
-            children.Add(new WebDavChild(
-                name,
-                item.IsCollection,
-                item.ContentLength ?? 0,
-                ToOffset(item.LastModified)));
-        }
+            stopTimer.Cancel();   // 请求已回来：把计时器停掉，别让它在后台白等
+            var items = await listTask.ConfigureAwait(false);
 
-        return new WebDavResponse(207, children: children);
+            var children = new List<WebDavChild>();
+            foreach (var item in items)
+            {
+                var name = item.DisplayName;
+                if (string.IsNullOrEmpty(name))
+                {
+                    continue;
+                }
+
+                children.Add(new WebDavChild(
+                    name,
+                    item.IsCollection,
+                    item.ContentLength ?? 0,
+                    ToOffset(item.LastModified)));
+            }
+
+            return new WebDavResponse(207, children: children);
+        }
+    }
+
+    /// <summary>迟到的 Task：只把异常标记为已观察，不参与本层返回值。</summary>
+    private static void ObserveFault(Task task)
+    {
+        task.ContinueWith(
+            t => { var ignored = t.Exception; },
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
     }
 
     private async Task<WebDavResponse> GetAsync(string url, CancellationToken ct)

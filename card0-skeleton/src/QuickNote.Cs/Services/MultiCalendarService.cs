@@ -94,7 +94,16 @@ namespace QuickNote.Cs.Services
             var merged = new List<CalendarEventDto>();
             for (int i = 0; i < parts.Length; i++)
             {
-                if (parts[i] != null) merged.AddRange(parts[i]);
+                IReadOnlyList<CalendarEventDto> part = parts[i];
+                if (part == null) continue;
+
+                // 2026-11-30（卡 20261130-fix-qn low6）：底层日历可能把 null 混在表里，
+                // AddRange 会把它带进来，下面 OrderBy(e => e.Start) 就 NRE。
+                // 口径与 PanelCalendarSource 一致：逐条判空，坏条目跳过、不整批失败。
+                for (int j = 0; j < part.Count; j++)
+                {
+                    if (part[j] != null) merged.Add(part[j]);
+                }
             }
             return merged.OrderBy(e => e.Start).ToList();
         }

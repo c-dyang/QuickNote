@@ -51,6 +51,14 @@ namespace QuickNote.Cs.Views
         private TaskCompletionSource<bool> _loadTcs;
         private int _loadGeneration;
 
+        /// <summary>
+        /// 2026-11-30（卡 20261130-fix-qn mid2）：在飞那一轮的查询区间 = 单飞的 key。
+        /// 单飞只在「同一区间」成立；切月份后区间变了，旧 Task 不能拿来复用
+        /// （以前只看 IsCompleted，切月份命中单飞直接返回旧 Task，新区间从不发起）。
+        /// </summary>
+        private DateTime _loadFrom = DateTime.MinValue;
+        private DateTime _loadTo = DateTime.MinValue;
+
         /// <summary>卡Y：这一轮是什么时候开始的（宿主的「加载卡死」判定要它，见 WebHostService）。</summary>
         private DateTime _loadStartedUtc = DateTime.MinValue;
 
@@ -635,6 +643,8 @@ namespace QuickNote.Cs.Views
                 _loadTask = null;
                 _loadTcs = null;
                 _loadStartedUtc = DateTime.MinValue;
+                _loadFrom = DateTime.MinValue;
+                _loadTo = DateTime.MinValue;
 
                 _data = null;
                 _selection.Clear();
@@ -659,6 +669,8 @@ namespace QuickNote.Cs.Views
             _loadTask = null;
             _loadTcs = null;
             _loadStartedUtc = DateTime.MinValue;
+            _loadFrom = DateTime.MinValue;
+            _loadTo = DateTime.MinValue;
             SetLoadingUi(false);
             if (oldTcs != null) oldTcs.TrySetResult(false);
             Log.Warn("日历面板：作废在飞的那一轮加载（" + reason + "，gen=" + _loadGeneration + "）");
@@ -685,14 +697,25 @@ namespace QuickNote.Cs.Views
                 return Task.FromResult(false);
             }
 
-            if (_loadTask != null && !_loadTask.IsCompleted) return _loadTask;   // 单飞
-
             DateTime from = _month.AddDays(-7);
             DateTime to = _month.AddMonths(1).AddDays(14);
+
+            if (_loadTask != null && !_loadTask.IsCompleted)
+            {
+                // 单飞只在同一区间成立：切月份（from/to 变了）必须发起新一轮，
+                // 否则 OnPrevClick / OnTodayClick 拿到的是上一轮的 Task，新区间永远不加载。
+                if (_loadFrom == from && _loadTo == to) return _loadTask;
+
+                AbandonInFlight("查询区间变化（"
+                                + from.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + " → "
+                                + to.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + "）");
+            }
 
             var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             _loadTcs = tcs;
             _loadTask = tcs.Task;
+            _loadFrom = from;
+            _loadTo = to;
             _loadStartedUtc = DateTime.UtcNow;      // A2：宿主据此判「加载卡死」
 
             SetLoadingUi(true);
