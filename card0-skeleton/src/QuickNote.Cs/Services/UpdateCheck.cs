@@ -113,6 +113,11 @@ namespace QuickNote.Cs.Services
             int count = Math.Max(3, Math.Max(latest.Length, local.Length));
             for (int i = 0; i < count; i++)
             {
+                // 2026-11-30 修：混合线 tag 的第 5 段是「线号」（v3-2026-11-30 → [2026,11,30,0,3]），
+                // 而 csproj 的 InformationalVersion 只有 3 段（2026.11.30）。按「缺段补 0」比，
+                // 线号 3 永远大于 0 ⇒ 每次发版都误报「发现新版本」。
+                // 线号只是「同日同序」时的 tiebreaker —— 本地版本没有这一段时不参与比较。
+                if (i >= 4 && i >= local.Length) continue;
                 int a = i < latest.Length ? latest[i] : 0;
                 int b = i < local.Length ? local[i] : 0;
                 if (a != b) return a > b;
