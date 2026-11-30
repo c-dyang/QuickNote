@@ -39,9 +39,28 @@ namespace QuickNote.Cs.Services
         /// <summary>卡Y：热键去抖窗口（毫秒）。窗口内的重复触发只置前，不再重新装配/加载。</summary>
         internal int ShowDebounceMs { get; set; }
 
+        /// <summary>
+        /// A2（2026-11-30）：一轮加载跑多久算「卡死」（毫秒）。
+        /// 正常最坏情况 = 日历层 8 s + md 层 4 s（A1 的超时），留一倍余量取 15 s。
+        /// 超过就作废这一轮、按「没在加载」重新展开 —— 否则 <c>busy=true</c> 会让之后每次热键
+        /// 都走「合并」分支，面板永远出不来（用户实测的自锁就是这个）。
+        /// </summary>
+        internal int PanelLoadStallMs { get; set; }
+
+        // A5（2026-11-30）：窗口还没建时收到的装配参数先存着，InitAsync 建好窗口后补接线。
+        // 不这么做的话，**第一次**热键开出来的面板既没有数据源、也没有 OpenMdRequested，
+        // 用户点日记就只会看到「宿主未接线 OpenMdRequested，日记打不开」。
+        private bool _pendingAttachSet;
+        private IPanelEventSource _pendingSource;
+        private string _pendingKind;
+        private Action<string, string> _pendingOpenMd;
+        private Action<string> _pendingOpenByName;
+        private string _pendingDefaultCalendarId;
+
         public WebHostService()
         {
             ShowDebounceMs = 400;
+            PanelLoadStallMs = 15000;
         }
 
         /// <summary>卡Y：面板是否正在后台拉数据（3.1 的单飞 Task 未完成）。</summary>
@@ -100,11 +119,32 @@ namespace QuickNote.Cs.Services
         internal void AttachPanelSource(QuickNote.Cs.Services.IPanelEventSource source, string kind, Action<string, string> openMd,
                                         Action<string> openByName = null, string defaultCalendarId = null)
         {
+            // A5：先存下来 —— 第一次热键时窗口还没建，以前这里 `if (_window != null)` 直接丢掉，
+            // 之后没人再接线（那次开出来的面板既没数据源也打不开日记）。
+            _pendingSource = source;
+            _pendingKind = kind;
+            _pendingOpenMd = openMd;
+            _pendingOpenByName = openByName;
+            _pendingDefaultCalendarId = defaultCalendarId;
+            _pendingAttachSet = true;
+
             try
             {
                 if (_window != null) _window.AttachSource(source, kind, openMd, openByName, defaultCalendarId);
             }
             catch (Exception ex) { Log.Warn("面板：装配数据源失败 " + ex.Message); }
+        }
+
+        /// <summary>A5：窗口就绪后把暂存的装配参数补上（暂存不清 —— 窗口被重建时还要用）。</summary>
+        private void ApplyPendingAttach()
+        {
+            if (!_pendingAttachSet || _window == null) return;
+            try
+            {
+                _window.AttachSource(_pendingSource, _pendingKind, _pendingOpenMd,
+                                     _pendingOpenByName, _pendingDefaultCalendarId);
+            }
+            catch (Exception ex) { Log.Warn("面板：补装配数据源失败 " + ex.Message); }
         }
 
         public void ShowPanel(string html)
@@ -129,7 +169,20 @@ namespace QuickNote.Cs.Services
             DateTime now = DateTime.UtcNow;
             bool tooSoon = _lastShowUtc != DateTime.MinValue
                            && (now - _lastShowUtc).TotalMilliseconds < ShowDebounceMs;
-            bool busy = _presented || IsPanelLoading;
+
+            // A2：busy 不能只看「IsLoading 是不是 true」—— 一轮挂死的加载会让它永远为 true，
+            // 于是之后每次热键都被合并成「只置前」，面板再也展不开（用户实测的自锁）。
+            // 所以按「已经加载了多久」判：超过 PanelLoadStallMs 视为卡死，先作废再照常展开。
+            double loadingMs = PanelLoadingMsNow();
+            if (loadingMs > PanelLoadStallMs)
+            {
+                Log.Warn("面板热键：加载已持续 " + (long)loadingMs + "ms（阈值 " + PanelLoadStallMs
+                         + "ms），判定卡死，作废这一轮后重新展开");
+                if (_window != null) _window.AbandonPanelLoad("宿主判定加载卡死 " + (long)loadingMs + "ms");
+                loadingMs = PanelLoadingMsNow();
+            }
+
+            bool busy = _presented || loadingMs > 0;
 
             if (!tooSoon && !busy && System.Threading.Interlocked.CompareExchange(ref _showInFlight, 1, 0) != 0)
             {
@@ -141,7 +194,7 @@ namespace QuickNote.Cs.Services
                 System.Threading.Interlocked.Increment(ref _coalesced);
                 BringToFront();
                 Log.Info("面板热键：合并（tooSoon=" + tooSoon + " presented=" + _presented
-                         + " loading=" + IsPanelLoading + "）");
+                         + " loading=" + IsPanelLoading + " loadingMs=" + (long)loadingMs + "）");
                 return false;
             }
 
@@ -163,6 +216,13 @@ namespace QuickNote.Cs.Services
             {
                 System.Threading.Interlocked.Exchange(ref _showInFlight, 0);
             }
+        }
+
+        /// <summary>A2：当前这一轮加载跑了多久（毫秒）；没在加载 = 0。</summary>
+        private double PanelLoadingMsNow()
+        {
+            try { return _window == null ? 0 : _window.PanelLoadingForMs; }
+            catch (Exception) { return 0; }
         }
 
         /// <summary>
@@ -319,6 +379,9 @@ namespace QuickNote.Cs.Services
 
                 bool ok = await _window.InitAsync();
                 _ready = ok;
+
+                // A5：窗口建好了 ⇒ 把第一次热键时暂存的装配补上（数据源 + OpenMdRequested）。
+                if (ok) ApplyPendingAttach();
 
                 sw.Stop();
                 if (ok)

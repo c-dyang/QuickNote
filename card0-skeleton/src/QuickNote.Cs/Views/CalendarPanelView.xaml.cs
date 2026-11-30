@@ -51,6 +51,16 @@ namespace QuickNote.Cs.Views
         private TaskCompletionSource<bool> _loadTcs;
         private int _loadGeneration;
 
+        /// <summary>卡Y：这一轮是什么时候开始的（宿主的「加载卡死」判定要它，见 WebHostService）。</summary>
+        private DateTime _loadStartedUtc = DateTime.MinValue;
+
+        /// <summary>
+        /// 2026-11-30（卡 qn-panel A2）：强制刷新最多等上一轮多久（毫秒）。
+        /// 超过就放弃等待、直接作废它并起新一轮 —— 「记一笔」成功后要刷新，
+        /// 而上一轮可能正卡在挂住的 md 层上；不设上限就会把成功路径一起卡死。
+        /// </summary>
+        internal const int ForceReloadWaitMs = 3000;
+
         // 卡Y：多选状态（Ctrl 点切换 / Shift 点区间）与当前日列表顺序
         private readonly List<PanelEventItem> _selection = new List<PanelEventItem>();
         private List<PanelEventItem> _dayItems = new List<PanelEventItem>();
@@ -67,6 +77,15 @@ namespace QuickNote.Cs.Views
         private string _diaryBackend = MdJournalSource.BackendLocal;
         private int _diaryGeneration;
         private bool _diaryWired;
+
+        /// <summary>
+        /// 2026-11-30（卡 qn-panel A4）：日记目录列举的 TTL（毫秒）与「上次扫完」的时刻/代次。
+        /// 面板每次重载都会调一次 <c>RefreshDiaryDaysAsync</c>，而它扫的正是那条会挂住 100 s 的
+        /// 公网 WebDAV；5 min 内直接复用上次结果（与 CalDavSource 的 5 min 目录缓存对称）。
+        /// </summary>
+        internal const int DiaryListTtlMs = 5 * 60 * 1000;
+        private DateTime _diaryScannedAtUtc = DateTime.MinValue;
+        private int _diaryScanGeneration = -1;
 
         /// <summary>
         /// 卡AA：日记目录/后端从哪来。主窗（<see cref="EditorWindow"/>）在构造时把「当前配置」接进来；
@@ -143,6 +162,25 @@ namespace QuickNote.Cs.Views
             get { return _loadTask; }
         }
 
+        /// <summary>当前数据源代次（换源 / 释放 / 作废都会 +1；旧结果据此丢弃）。selftest 断言用。</summary>
+        internal int LoadGeneration
+        {
+            get { return _loadGeneration; }
+        }
+
+        /// <summary>
+        /// 这一轮已经加载了多久（毫秒）；没在加载返回 0。
+        /// 宿主用它区分「正在加载」与「加载卡死」—— 只看 IsLoading 布尔是分不出来的。
+        /// </summary>
+        internal double LoadingForMs
+        {
+            get
+            {
+                if (!IsLoading || _loadStartedUtc == DateTime.MinValue) return 0;
+                return (DateTime.UtcNow - _loadStartedUtc).TotalMilliseconds;
+            }
+        }
+
         /// <summary>卡Y：状态栏当前文案（空 = 没话说）。</summary>
         internal string StatusText
         {
@@ -174,6 +212,7 @@ namespace QuickNote.Cs.Views
             _loadGeneration++;
             _loadTask = null;
             _loadTcs = null;
+            _loadStartedUtc = DateTime.MinValue;
         }
 
         /// <summary>装配并立即加载（兼容入口，selftest/一次性场景用）。</summary>
@@ -315,6 +354,13 @@ namespace QuickNote.Cs.Views
             _diaryWired = true;
             _diaryGeneration++;
             _diaryDays.Clear();
+
+            // A4：配置变了 ⇒ 两处缓存都失效（视图这层的日记标记 + md 层的目录缓存），
+            // 否则换了 journal_dir 还要等 TTL 到期才看到新目录。
+            _diaryScannedAtUtc = DateTime.MinValue;
+            _diaryScanGeneration = -1;
+            var concrete = _source as PanelCalendarSource;
+            if (concrete != null) concrete.InvalidateMdCache();
         }
 
         /// <summary>没显式配过就用主窗接进来的当前配置；没接线 / 没配目录 ⇒ 不显示标记。</summary>
@@ -355,6 +401,18 @@ namespace QuickNote.Cs.Views
             }
 
             int gen = _diaryGeneration;
+
+            // A4：TTL 内且配置没换 ⇒ 直接复用上一次的扫描结果（不重扫远端目录）。
+            // 这条早退是面板重载链上最省的一次网络 —— 每次「记一笔 / 翻月 / 开面板」都会走到这里。
+            if (gen == _diaryScanGeneration
+                && _diaryScannedAtUtc != DateTime.MinValue
+                && (DateTime.UtcNow - _diaryScannedAtUtc).TotalMilliseconds < DiaryListTtlMs)
+            {
+                Log.Info("日历面板：日记目录命中 TTL 缓存（不重扫）age="
+                         + (long)(DateTime.UtcNow - _diaryScannedAtUtc).TotalMilliseconds + "ms dir=" + _diaryDir);
+                return;
+            }
+
             HashSet<string> days;
             try
             {
@@ -373,6 +431,8 @@ namespace QuickNote.Cs.Views
 
             _diaryDays.Clear();
             foreach (string d in days) _diaryDays.Add(d);
+            _diaryScannedAtUtc = DateTime.UtcNow;
+            _diaryScanGeneration = gen;
             RenderMonth();
         }
 
@@ -567,15 +627,41 @@ namespace QuickNote.Cs.Views
         {
             try
             {
+                // A3（2026-11-30）：释放必须同时把「在飞的那一轮」作废掉。
+                // 以前只清 _data / 视图，_loadTask 只要没回来就一直是未完成 ⇒ IsLoading 恒 true
+                // ⇒ 宿主把之后每一次热键都当「合并」（只置前、不重装不重载）⇒ 面板永久自锁。
+                // 代次 +1 之后，那一轮迟到的结果会走 ApplyLoad 的「丢弃过期结果」分支，不会画回来。
+                _loadGeneration++;
+                _loadTask = null;
+                _loadTcs = null;
+                _loadStartedUtc = DateTime.MinValue;
+
                 _data = null;
                 _selection.Clear();
                 _anchor = null;
                 if (EventList != null) EventList.Children.Clear();
                 if (DayLabel != null) DayLabel.Text = string.Empty;
                 SetLoadingUi(false);
-                Log.Info("日历面板：已释放数据与视图");
+                Log.Info("日历面板：已释放数据与视图（在飞加载已作废 gen=" + _loadGeneration + "）");
             }
             catch (Exception ex) { Log.Warn("日历面板：释放失败 " + ex.Message); }
+        }
+
+        /// <summary>
+        /// 放弃正在飞的那一轮加载：代次 +1（它的结果会被丢弃）、指针清空（不再是单飞锁）、
+        /// 完成信号收尾（等在它上面的 await 不会永远悬着）。
+        /// 两个调用点：强制刷新等超时（A2）、宿主判定「加载卡死」（A2）。
+        /// </summary>
+        internal void AbandonInFlight(string reason)
+        {
+            TaskCompletionSource<bool> oldTcs = _loadTcs;
+            _loadGeneration++;
+            _loadTask = null;
+            _loadTcs = null;
+            _loadStartedUtc = DateTime.MinValue;
+            SetLoadingUi(false);
+            if (oldTcs != null) oldTcs.TrySetResult(false);
+            Log.Warn("日历面板：作废在飞的那一轮加载（" + reason + "，gen=" + _loadGeneration + "）");
         }
 
         // ---------------- 数据加载（卡Y：后台拉，UI 不等）----------------
@@ -607,6 +693,7 @@ namespace QuickNote.Cs.Views
             var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             _loadTcs = tcs;
             _loadTask = tcs.Task;
+            _loadStartedUtc = DateTime.UtcNow;      // A2：宿主据此判「加载卡死」
 
             SetLoadingUi(true);
             if (_data != null)
@@ -631,6 +718,11 @@ namespace QuickNote.Cs.Views
         /// <summary>
         /// 卡Y：增 / 删 / 改之后的强制刷新 —— 上一轮还在飞就先等它结束，再起一轮新的，
         /// 否则单飞会把它当成同一次触发，改动看不到。
+        ///
+        /// A2（2026-11-30）：这个「等」**必须有上限**。上一轮可能正挂在 md 层的公网请求上
+        /// （实测 100 s 才超时），无上限的 await 会把「记一笔成功 → 刷新」这条链一起卡住，
+        /// 表现就是用户报的「连续记一笔之后面板再也刷不出来」。超过 <see cref="ForceReloadWaitMs"/>
+        /// 就放弃等待、作废那一轮，直接起新一轮。
         /// </summary>
         internal async Task ReloadAsync(bool force)
         {
@@ -643,8 +735,16 @@ namespace QuickNote.Cs.Views
             Task pending = _loadTask;
             if (pending != null && !pending.IsCompleted)
             {
-                try { await pending.ConfigureAwait(true); }
-                catch (Exception) { /* 上一轮的失败已经写过日志，这里只为排队 */ }
+                Task finished = await Task.WhenAny(pending, Task.Delay(ForceReloadWaitMs)).ConfigureAwait(true);
+                if (!ReferenceEquals(finished, pending))
+                {
+                    AbandonInFlight("强制刷新等上一轮超过 " + ForceReloadWaitMs + "ms");
+                }
+                else
+                {
+                    try { await pending.ConfigureAwait(true); }
+                    catch (Exception) { /* 上一轮的失败已经写过日志，这里只为排队 */ }
+                }
             }
             await BeginLoadAsync().ConfigureAwait(true);
         }
@@ -719,6 +819,7 @@ namespace QuickNote.Cs.Views
                 {
                     _loadTcs = null;
                     _loadTask = null;
+                    _loadStartedUtc = DateTime.MinValue;
                 }
                 tcs.TrySetResult(ok);
             }

@@ -62,9 +62,21 @@ namespace QuickNote.Cs.Services
         private const int SlugMaxLength = 60;
         internal const string EmptySlug = "无题";
 
+        /// <summary>
+        /// 2026-11-30（卡 qn-panel A4）：目录列举的缓存时长（毫秒）。
+        /// 与 <c>CalDavSource</c> 的 5 min 目录缓存对称 —— 面板每开一次都重扫一遍公网 WebDAV
+        /// 既慢又正是「挂住 100 s」的入口，5 min 内的重复调用直接给上一次的结果。
+        /// </summary>
+        internal const int DirCacheTtlMs = 5 * 60 * 1000;
+
         private readonly IFileStore _store;
         private readonly string _dir;
         private readonly string _backend;
+
+        // A4：目录缓存（null = 没缓存）。只在 ListDirAsync 里读写，读多写少；
+        // 没有锁也不会错 —— 并发首扫最多多扫一次，结果等价。配置变化时由 InvalidateCache 清掉。
+        private IReadOnlyList<FileEntry> _dirCache;
+        private DateTime _dirCacheAtUtc = DateTime.MinValue;
 
         /// <param name="store">目录所属的 IFileStore（本地或 WebDAV，两者都只认相对根的路径）。</param>
         /// <param name="journalDir">相对根的目录名（已由调用方去掉首尾斜杠）。</param>
@@ -216,12 +228,28 @@ namespace QuickNote.Cs.Services
             return string.Compare(a.Summary ?? string.Empty, b.Summary ?? string.Empty, StringComparison.CurrentCulture);
         }
 
-        /// <summary>列目录；目录不存在返回 null（不是错误 —— 还没记过任何一条）。</summary>
+        /// <summary>
+        /// 列目录；目录不存在返回 null（不是错误 —— 还没记过任何一条）。
+        /// A4：<see cref="DirCacheTtlMs"/> 内复用上一次的结果（不重扫）。
+        /// </summary>
         private async Task<IReadOnlyList<FileEntry>> ListDirAsync()
         {
+            IReadOnlyList<FileEntry> cached = _dirCache;
+            if (cached != null
+                && (DateTime.UtcNow - _dirCacheAtUtc).TotalMilliseconds < DirCacheTtlMs)
+            {
+                return cached;
+            }
+
             try
             {
-                return await _store.ListAsync(_dir).ConfigureAwait(true);
+                IReadOnlyList<FileEntry> entries = await _store.ListAsync(_dir).ConfigureAwait(true);
+                if (entries != null)
+                {
+                    _dirCache = entries;
+                    _dirCacheAtUtc = DateTime.UtcNow;
+                }
+                return entries;
             }
             catch (DirectoryNotFoundException)
             {
@@ -231,6 +259,17 @@ namespace QuickNote.Cs.Services
             {
                 return null;
             }
+        }
+
+        /// <summary>
+        /// A4：丢掉目录缓存，下一次 <see cref="ListAsync"/> 重扫。
+        /// 目前的调用点只有「日记配置变了」这一条（<see cref="PanelCalendarSource.InvalidateMdCache"/> ←
+        /// 面板的 ConfigureDiary）；不调也不会错，只是最多滞后 <see cref="DirCacheTtlMs"/>。
+        /// </summary>
+        internal void InvalidateCache()
+        {
+            _dirCache = null;
+            _dirCacheAtUtc = DateTime.MinValue;
         }
 
         // ============================================================

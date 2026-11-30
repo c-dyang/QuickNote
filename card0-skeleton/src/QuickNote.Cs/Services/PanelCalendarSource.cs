@@ -73,6 +73,17 @@ namespace QuickNote.Cs.Services
         }
 
         /// <summary>
+        /// A4：日记配置变了（换目录 / 换后端）⇒ 让 md 层的目录缓存失效。
+        /// 不失效也不会错，只是最多滞后 <see cref="MdJournalSource.DirCacheTtlMs"/>。
+        /// 只在 md 源恰是 <see cref="MdJournalSource"/> 时有效（测试假实现没有缓存这回事）。
+        /// </summary>
+        internal void InvalidateMdCache()
+        {
+            var md = _md as MdJournalSource;
+            if (md != null) md.InvalidateCache();
+        }
+
+        /// <summary>
         /// 卡P-bindings：日期 → docs 的绑定表。非 null 时 <see cref="ListAsync"/> 会把 [from,to] 的 docs
         /// 一并填进 <see cref="PanelQueryResult.Docs"/>（与 events 并列，互不覆盖）。
         /// 后端（<see cref="PanelApiBridge"/>）统一注入；为 null 时由后端自己补，行为不变。
@@ -91,13 +102,25 @@ namespace QuickNote.Cs.Services
         /// </summary>
         internal bool DayMode { get; set; }
 
+        /// <summary>
+        /// 2026-11-30（卡 qn-panel A1）：md 层的兜底超时（毫秒）。
+        /// 取 4 s 而不是日历层的 8 s —— md 只是「补充内容」，它挂住时宁可直接给空，
+        /// 也不让面板等。用户实测的「连续记一笔后永久卡死」就是这条链挂住 100 s 造成的
+        /// （100 s = HttpClient 默认超时，不是网络慢：同一条链路单独测 51 ms）。
+        /// </summary>
+        internal const int MdLayerTimeoutMs = 4000;
+
         // ============================================================
         // 列表：日历为主，md 补 orphan
         // ============================================================
         public async Task<PanelQueryResult> ListAsync(DateTime from, DateTime to)
         {
-            PanelQueryResult mdResult = await _md.ListAsync(from, to).ConfigureAwait(true);
-            Log.Info("面板事件源：md 条数=" + (mdResult == null || mdResult.Events == null ? -1 : mdResult.Events.Count)
+            // A1：md 层（公网 WebDAV 的目录扫描）**可能整段挂起**。以前这里是裸 await，
+            // 一挂就顶住整条面板加载链（单飞 Task 永不结束 ⇒ 面板自锁，只能重启）。
+            // 现在与日历层同等对待：超时 / 抛异常 ⇒ 退回「空的 md 结果」，只 Warn，绝不外抛。
+            PanelQueryResult mdResult = await ListMdSafeAsync(from, to).ConfigureAwait(true);
+            if (mdResult == null) mdResult = EmptyMdResult();          // 理论不可达，兜一层
+            Log.Info("面板事件源：md 条数=" + (mdResult.Events == null ? -1 : mdResult.Events.Count)
                      + " 区间=" + from.ToString("yyyy-MM-dd") + "~" + to.ToString("yyyy-MM-dd"));
 
             // 降级路径 1/2：日历层没启用或压根没注入 ⇒ 原样返回 md 结果（逐字节同卡P）
@@ -551,6 +574,75 @@ namespace QuickNote.Cs.Services
         private static string DateTextOf(CalendarEventDto ev)
         {
             return ev.Start.DateTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        }
+
+        /// <summary>
+        /// 空 md 结果：<c>Configured=true</c>、事件表为空**但非 null**、日历表保留 journal 一项。
+        /// 与 <see cref="MdJournalSource"/> 正常返回的形状同构 —— 上层（合成 / 渲染）不必判空。
+        /// </summary>
+        private static PanelQueryResult EmptyMdResult()
+        {
+            var empty = new PanelQueryResult { Configured = true };
+            empty.Calendars.Add(new PanelCalendar { Id = "journal", Name = "md 日志" });
+            return empty;
+        }
+
+        /// <summary>
+        /// md 层带护栏的调用：<see cref="MdLayerTimeoutMs"/> 超时 + 吞异常 + 空结果兜底。
+        /// **本方法不抛** —— <see cref="ListAsync"/> 依赖这一点继续走日历层（降级不缺功能）。
+        /// </summary>
+        private async Task<PanelQueryResult> ListMdSafeAsync(DateTime from, DateTime to)
+        {
+            Task<PanelQueryResult> task;
+            try
+            {
+                task = _md.ListAsync(from, to);
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("面板事件源：md 层调用即失败，按空 md 结果继续：" + ex.Message);
+                return EmptyMdResult();
+            }
+            if (task == null) return EmptyMdResult();
+
+            try
+            {
+                Task finished = await Task.WhenAny(task, Task.Delay(MdLayerTimeoutMs)).ConfigureAwait(true);
+                if (!ReferenceEquals(finished, task))
+                {
+                    ObserveLateResult(task);
+                    Log.Warn("面板事件源：md 层超时（>" + MdLayerTimeoutMs
+                             + "ms 没返回），本轮按空 md 结果继续（面板不再等它）");
+                    return EmptyMdResult();
+                }
+
+                PanelQueryResult result = await task.ConfigureAwait(true);
+                return result ?? EmptyMdResult();
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("面板事件源：md 层失败，按空 md 结果继续：" + ex.Message);
+                return EmptyMdResult();
+            }
+        }
+
+        /// <summary>
+        /// 超时放弃之后，迟到的那个 Task 仍会结束 —— 异常得有人收，
+        /// 否则会变成 UnobservedTaskException 打到宿主的未处理异常日志里（排障时像"另一个 bug"）。
+        /// 结果本身丢弃（这一轮的 generation 已经和界面脱钩）。
+        /// </summary>
+        private static void ObserveLateResult(Task<PanelQueryResult> task)
+        {
+            task.ContinueWith(
+                delegate(Task<PanelQueryResult> t)
+                {
+                    if (t.Exception != null)
+                    {
+                        Log.Warn("面板事件源：md 层迟到失败（结果已丢弃）："
+                                 + t.Exception.GetBaseException().Message);
+                    }
+                },
+                TaskContinuationOptions.ExecuteSynchronously);
         }
 
         private async Task<bool> MdFileExistsAsync(string path)

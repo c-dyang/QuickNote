@@ -125,24 +125,65 @@ namespace QuickNote.Cs
             return _ready.Task;
         }
 
-        /// <summary>装配数据源（由 WebHostService 在每次显示面板前调用）。</summary>
+        /// <summary>
+        /// 装配数据源（由 WebHostService 在每次显示面板前调用）。
+        ///
+        /// A5（2026-11-30）：装配参数**先记下来**，<see cref="PanelView"/> 没就绪时不能直接丢掉 ——
+        /// 以前这里第一句就是 <c>if (PanelView == null) return;</c>，那一丢之后没有任何补接线，
+        /// 面板建好了也没有 OpenMdRequested，用户点日记就是「宿主未接线，日记打不开」。
+        /// 现在存起来，<see cref="InitCoreAsync"/>（视图 Loaded 之后）补应用一次。
+        /// </summary>
         internal void AttachSource(QuickNote.Cs.Services.IPanelEventSource source, string kind, Action<string, string> openMd,
                                    Action<string> openByName = null, string defaultCalendarId = null)
         {
-            if (PanelView == null) return;
-            PanelView.OpenMdRequested = openMd;
-            PanelView.OpenByNameRequested = openByName;
-            PanelView.DefaultCalendarId = defaultCalendarId;
+            _pendingSource = source;
+            _pendingKind = kind;
+            _pendingOpenMd = openMd;
+            _pendingOpenByName = openByName;
+            _pendingDefaultCalendarId = defaultCalendarId;
+            _pendingAttachSet = true;
+
+            // 视图已就绪就当场应用；没就绪则留给 InitCoreAsync。
+            TryApplyPendingAttach();
+        }
+
+        // A5：待应用的装配参数（View 未就绪时先存着）。
+        private bool _pendingAttachSet;
+        private QuickNote.Cs.Services.IPanelEventSource _pendingSource;
+        private string _pendingKind;
+        private Action<string, string> _pendingOpenMd;
+        private Action<string> _pendingOpenByName;
+        private string _pendingDefaultCalendarId;
+
+        /// <summary>
+        /// 把暂存的装配参数应用到视图上；视图还没就绪 ⇒ 返回 false（参数留着，下次再试）。
+        /// 应用成功后清掉暂存标志：同一份参数只应用一次，避免重复 AttachSource 把代次多推一格。
+        /// </summary>
+        private bool TryApplyPendingAttach()
+        {
+            if (!_pendingAttachSet) return false;
+            Views.CalendarPanelView view = PanelView;
+            if (view == null) return false;
+
+            view.OpenMdRequested = _pendingOpenMd;
+            view.OpenByNameRequested = _pendingOpenByName;
+            view.DefaultCalendarId = _pendingDefaultCalendarId;
             // 2026-11-28（①）：这里**只装配**，不触发加载 —— 加载统一由 NavigateAsync 做。
             // 之前 AttachAsync 内部 reload 一次、ShowPanel→NavigateAsync 又 reload 一次，
             // 实测每次开面板都把 4 个日历拉两遍（首屏 34s 里有一半是重复的）。
-            PanelView.AttachSource(source, kind);
+            view.AttachSource(_pendingSource, _pendingKind);
+
+            _pendingAttachSet = false;
+            Log.Info("面板：装配已应用到视图（kind=" + (_pendingKind ?? "?")
+                     + " openMd=" + (_pendingOpenMd != null) + "）");
+            return true;
         }
 
         /// <summary>2026-11-28：面板已改 WPF 原生绘制，不再初始化 WebView2。</summary>
         private Task InitCoreAsync()
         {
             _coreReady = true;
+            TryApplyPendingAttach();     // A5：视图 Loaded 之后补接线（之前被丢掉的装配在这里补上）
             _ready.TrySetResult(true);
             return Task.FromResult(true);
         }
@@ -151,6 +192,22 @@ namespace QuickNote.Cs
         internal bool IsPanelLoading
         {
             get { return PanelView != null && PanelView.IsLoading; }
+        }
+
+        /// <summary>这一轮加载已经跑了多久（毫秒）；没在加载 = 0。宿主判「卡死」用。</summary>
+        internal double PanelLoadingForMs
+        {
+            get { return PanelView == null ? 0 : PanelView.LoadingForMs; }
+        }
+
+        /// <summary>宿主判定加载卡死时把在飞的那一轮作废（A2），之后热键才能重新展开。</summary>
+        internal void AbandonPanelLoad(string reason)
+        {
+            try
+            {
+                if (PanelView != null) PanelView.AbandonInFlight(reason);
+            }
+            catch (Exception ex) { Log.Warn("面板：作废在飞加载失败 " + ex.Message); }
         }
 
         /// <summary>卡Y：selftest / 宿主自查用的视图入口（不额外造控件）。</summary>

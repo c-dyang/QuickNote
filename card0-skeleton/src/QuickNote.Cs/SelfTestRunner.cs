@@ -417,7 +417,7 @@ namespace QuickNote.Cs
             if (batchW) total = 141;    // 130 + BATCH_W 的 11 条卡L 断言（剩余行为缺口）
             if (batchX) total = 144;    // 141 + BATCH_X 的 3 条卡R0 断言（版本锚 / 更新比较 / getsel 解析）
             if (batchY) total = 158;    // 144 + BATCH_Y 的 14 条（保留 8 条 + 卡AA 日记 6 条；另 11 条写侧断言随写侧退役）
-            if (batchZ) total = 250;    // 248（卡AB/AC 基线）+ 2026-11-29 的 2 条（nas_api_base / diary_template）
+            if (batchZ) total = 255;    // 250（2026-11-29 基线）+ 2026-11-30 卡 qn-panel 的 5 条
 
             try
             {
@@ -772,6 +772,14 @@ namespace QuickNote.Cs
                     int cardVwOk = await RunCardVWStepsAsync(window).ConfigureAwait(true);
                     passed += cardVwOk;
                     if (cardVwOk != 7) return FailUi(passed, total);
+                }
+
+                // ---- 卡 qn-panel：面板自锁 / 日记打不开（5 条，2026-11-30）----
+                if (batchZ)
+                {
+                    int cardQnOk = await RunCardQNStepsAsync(window).ConfigureAwait(true);
+                    passed += cardQnOk;
+                    if (cardQnOk != 5) return FailUi(passed, total);
                 }
 
                 // ---- 卡Z：远端文件名索引 + 可插拔加速层（13 条：索引 4 / 加速层 5 / 群晖适配 4）----
@@ -10316,6 +10324,259 @@ namespace QuickNote.Cs
         }
 
         // ================================================================
+        // 卡 qn-panel（2026-11-30）：日历面板「加载自锁 + 日记打不开」的 5 条回归断言
+        //
+        //   qn-md-degrade            md 层延迟 5 s（假的挂起）⇒ 面板 ≤6 s 落到降级/空态，
+        //                            状态栏不出现「加载失败」（A1 的超时护栏）
+        //   qn-release-generation    Release() ⇒ 代次 +1、单飞锁清空，旧结果被「丢弃过期结果」吃掉
+        //   qn-force-reload-timeout  ReloadAsync(true) 在上一轮挂死时 ~3 s 就起新一轮（A2）
+        //   qn-diary-ttl             日记目录二次刷新命中 TTL（第二次不再 store.ListAsync）＋配置变更强制失效
+        //   qn-panel-wiring          窗口还没建时装配 ⇒ 建好后 OpenMdRequested 已接线（A5，日记打不开）
+        //
+        // 全部离线：假 store / 假日历层，不发一个网络请求；窗口是本机真窗口（可见性才可枚举）。
+        // ================================================================
+        private static async Task<int> RunCardQNStepsAsync(EditorWindow window)
+        {
+            int ok = 0;
+            string today = DateTime.Today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            CalendarPanelView view = null;
+            WebHostService host = null;
+
+            try
+            {
+                // ---- 1. qn-md-degrade：md 层挂 5 s ⇒ 4 s 护栏后按空 md 结果继续，面板照常落地 ----
+                bool degradeOk = false;
+                string degradeDetail = "<none>";
+                try
+                {
+                    var slowStore = new FakeFileStore { DelayMs = 5000 };
+                    slowStore.AddFile("journal", "2026-11-27.md");
+                    var slowMd = new MdJournalSource(slowStore, "journal", null, null, null, "local");
+                    var cal = new PanelFakeCalendar();
+                    cal.Events.AddRange(PanelDayEvents(today, 1));
+                    var src = new PanelCalendarSource(cal, "cal1", slowMd, delegate { return true; });
+
+                    view = new CalendarPanelView();
+                    view.AttachSource(src, "caldav");
+
+                    var sw = System.Diagnostics.Stopwatch.StartNew();
+                    await view.BeginLoadAsync().ConfigureAwait(true);
+                    sw.Stop();
+                    long elapsed = sw.ElapsedMilliseconds;
+
+                    int rows = view.EventRowCount;
+                    string status = view.StatusText;
+
+                    // ≤6 s：4 s 超时 + 回投 UI 的余量；日历层那 1 条必须还在（降级不等于空面板）
+                    degradeOk = elapsed <= 6000
+                                && status.IndexOf("加载失败", StringComparison.Ordinal) < 0
+                                && !view.IsLoading
+                                && rows >= 1;
+                    degradeDetail = "elapsed_ms=" + elapsed + " rows=" + rows
+                                    + " loading=" + Bool(view.IsLoading)
+                                    + " status='" + status + "'";
+                    Say("UI qn-md-degrade ok=" + Bool(degradeOk) + " " + degradeDetail);
+                    if (!degradeOk) Log.Error("qn-md-degrade 实际：" + degradeDetail);
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("qn-md-degrade 异常：" + ex);
+                    Say("UI qn-md-degrade ok=False ex=" + ex.GetType().Name);
+                }
+                if (!degradeOk) return ok;
+                ok++;
+
+                // ---- 2. qn-release-generation：Release 作废在飞那一轮，迟到结果不画上去 ----
+                bool releaseOk = false;
+                string releaseDetail = "<none>";
+                try
+                {
+                    var slowCal = new PanelFakeCalendar { DelayMs = 1200 };
+                    slowCal.Events.AddRange(PanelDayEvents(today, 3));
+                    var relView = new CalendarPanelView();
+                    relView.AttachSource(
+                        new PanelCalendarSource(slowCal, "cal1", new PanelFakeMdSource(), delegate { return true; }),
+                        "caldav");
+
+                    int genBefore = relView.LoadGeneration;
+                    Task loading = relView.BeginLoadAsync();
+                    bool loadingStarted = relView.IsLoading;
+
+                    relView.Release();                       // 关面板：必须作废这一轮
+                    int genAfter = relView.LoadGeneration;
+                    bool unlinkedAfterRelease = relView.PendingLoad == null && !relView.IsLoading;
+
+                    await loading.ConfigureAwait(true);      // 旧的那一轮迟到结束
+                    int rows = relView.EventRowCount;        // 结果被丢弃 ⇒ 只剩空态一行
+
+                    releaseOk = loadingStarted
+                                && genAfter == genBefore + 1
+                                && unlinkedAfterRelease
+                                && rows <= 1
+                                && !relView.IsLoading;
+                    releaseDetail = "gen_before=" + genBefore + " gen_after=" + genAfter
+                                    + " started=" + Bool(loadingStarted) + " unlinked=" + Bool(unlinkedAfterRelease)
+                                    + " rows=" + rows;
+                    Say("UI qn-release-generation ok=" + Bool(releaseOk) + " " + releaseDetail);
+                    if (!releaseOk) Log.Error("qn-release-generation 实际：" + releaseDetail);
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("qn-release-generation 异常：" + ex);
+                    Say("UI qn-release-generation ok=False ex=" + ex.GetType().Name);
+                }
+                if (!releaseOk) return ok;
+                ok++;
+
+                // ---- 3. qn-force-reload-timeout：上一轮挂死 ⇒ 3 s 后照样起新一轮 ----
+                bool timeoutOk = false;
+                string timeoutDetail = "<none>";
+                try
+                {
+                    // 日历层阻塞 10 s（远超 3 s 等待线）：单飞锁一直被占着，就是线上那种"卡死"
+                    var hangCal = new PanelFakeCalendar { DelayMs = 10000 };
+                    var toView = new CalendarPanelView();
+                    toView.AttachSource(
+                        new PanelCalendarSource(hangCal, "cal1", new PanelFakeMdSource(), delegate { return true; }),
+                        "caldav");
+                    int genBefore = toView.LoadGeneration;
+
+                    Task first = toView.BeginLoadAsync();
+                    bool firstStarted = toView.IsLoading;
+
+                    // 先等第一轮真的进到日历层（get_calls 到 1），否则「新一轮」的判据会被第一轮自己顶掉
+                    var warm = System.Diagnostics.Stopwatch.StartNew();
+                    while (warm.ElapsedMilliseconds < 2000 && hangCal.GetCalls < 1)
+                    {
+                        await Task.Delay(20).ConfigureAwait(true);
+                    }
+                    int callsBefore = hangCal.GetCalls;
+
+                    // ReloadAsync 的完成点在「新一轮画到界面上」，所以这里不等它返回，
+                    // 只看「新一轮是否在 ~3 s 后真的发出去了」（get_calls 从 1 变 2）。
+                    Task reload = toView.ReloadAsync(true);
+                    var sw = System.Diagnostics.Stopwatch.StartNew();
+                    while (sw.ElapsedMilliseconds < 5000 && hangCal.GetCalls <= callsBefore)
+                    {
+                        await Task.Delay(25).ConfigureAwait(true);
+                    }
+                    sw.Stop();
+                    long elapsed = sw.ElapsedMilliseconds;
+                    int calls = hangCal.GetCalls;
+
+                    bool restartedInTime = calls > callsBefore && elapsed >= 2500 && elapsed < 5000;
+                    bool genAdvanced = toView.LoadGeneration == genBefore + 1;
+                    bool newRoundInFlight = toView.IsLoading;
+
+                    timeoutOk = firstStarted && restartedInTime && genAdvanced && newRoundInFlight;
+                    timeoutDetail = "restart_ms=" + elapsed + " get_calls=" + calls + " before=" + callsBefore
+                                    + " gen=" + genBefore + "→" + toView.LoadGeneration
+                                    + " loading=" + Bool(newRoundInFlight);
+                    Say("UI qn-force-reload-timeout ok=" + Bool(timeoutOk) + " " + timeoutDetail);
+                    if (!timeoutOk) Log.Error("qn-force-reload-timeout 实际：" + timeoutDetail);
+
+                    // 收尾：把这一轮 10 s 的挂起作废（顺带让 ReloadAsync 收尾，不留悬空 Task）
+                    toView.AbandonInFlight("selftest 收尾");
+                    await Task.WhenAny(reload, Task.Delay(1000)).ConfigureAwait(true);
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("qn-force-reload-timeout 异常：" + ex);
+                    Say("UI qn-force-reload-timeout ok=False ex=" + ex.GetType().Name);
+                }
+                if (!timeoutOk) return ok;
+                ok++;
+
+                // ---- 4. qn-diary-ttl：第二次刷新命中 TTL；换配置后强制失效 ----
+                bool ttlOk = false;
+                string ttlDetail = "<none>";
+                try
+                {
+                    var diaryStore = new FakeFileStore();
+                    diaryStore.AddFile("journal", "2026-11-27.md");
+                    var ttlView = new CalendarPanelView();
+                    ttlView.ConfigureDiary(diaryStore, "journal", "local");
+
+                    await ttlView.RefreshDiaryDaysAsync().ConfigureAwait(true);
+                    int afterFirst = diaryStore.ListCalls;
+                    await ttlView.RefreshDiaryDaysAsync().ConfigureAwait(true);
+                    int afterSecond = diaryStore.ListCalls;
+
+                    bool marked = ttlView.IsDiaryDay(new DateTime(2026, 11, 27));
+
+                    // 配置变更（同名目录也算「换配置」）⇒ 代次 +1 ⇒ 下一次必须重扫
+                    ttlView.ConfigureDiary(diaryStore, "journal", "local");
+                    await ttlView.RefreshDiaryDaysAsync().ConfigureAwait(true);
+                    int afterConfigChange = diaryStore.ListCalls;
+
+                    ttlOk = afterFirst == 1 && afterSecond == 1 && marked && afterConfigChange == 2;
+                    ttlDetail = "list_calls first=" + afterFirst + " second=" + afterSecond
+                                + " after_config_change=" + afterConfigChange + " marked=" + Bool(marked);
+                    Say("UI qn-diary-ttl ok=" + Bool(ttlOk) + " " + ttlDetail);
+                    if (!ttlOk) Log.Error("qn-diary-ttl 实际：" + ttlDetail);
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("qn-diary-ttl 异常：" + ex);
+                    Say("UI qn-diary-ttl ok=False ex=" + ex.GetType().Name);
+                }
+                if (!ttlOk) return ok;
+                ok++;
+
+                // ---- 5. qn-panel-wiring：窗口还没建时装配，建好后 OpenMdRequested 必须已接线 ----
+                bool wiringOk = false;
+                string wiringDetail = "<none>";
+                try
+                {
+                    host = new WebHostService();
+                    bool noWindowYet = host.PanelForTest == null;
+
+                    int opened = 0;
+                    string openedBackend = null, openedPath = null;
+                    host.AttachPanelSource(
+                        new PanelCalendarSource(new PanelFakeCalendar(), "cal1", new PanelFakeMdSource(),
+                                                delegate { return true; }),
+                        "caldav",
+                        delegate(string backend, string relPath)
+                        {
+                            opened++;
+                            openedBackend = backend;
+                            openedPath = relPath;
+                        });
+
+                    bool ready = await host.EnsureReadyAsync().ConfigureAwait(true);
+                    CalendarPanelView wiredView = host.PanelForTest == null ? null : host.PanelForTest.ViewForTest;
+                    bool wired = wiredView != null && wiredView.OpenMdRequested != null;
+
+                    if (wired) wiredView.OpenMdRequested("local", "journal/2026-11-27.md");
+                    bool callbackHit = opened == 1
+                                       && string.Equals(openedBackend, "local", StringComparison.Ordinal)
+                                       && string.Equals(openedPath, "journal/2026-11-27.md", StringComparison.Ordinal);
+
+                    wiringOk = noWindowYet && ready && wired && callbackHit;
+                    wiringDetail = "no_window_before=" + Bool(noWindowYet) + " ready=" + Bool(ready)
+                                   + " wired=" + Bool(wired) + " opened=" + opened;
+                    Say("UI qn-panel-wiring ok=" + Bool(wiringOk) + " " + wiringDetail);
+                    if (!wiringOk) Log.Error("qn-panel-wiring 实际：" + wiringDetail);
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("qn-panel-wiring 异常：" + ex);
+                    Say("UI qn-panel-wiring ok=False ex=" + ex.GetType().Name);
+                }
+                if (!wiringOk) return ok;
+                ok++;
+
+                return ok;
+            }
+            finally
+            {
+                try { if (host != null) host.Dispose(); } catch (Exception) { }
+                try { if (view != null) view.Release(); } catch (Exception) { }
+            }
+        }
+
+        // ================================================================
         // 卡Z：远端文件名索引 + 可插拔加速层（13 条，全部离线）
         //
         //   remote-index-cache-roundtrip      1220 条含中文名的表存→读，条数与字段一致
@@ -11040,8 +11301,15 @@ namespace QuickNote.Cs
             /// <summary>每次 ListAsync 的固定延时（验并发峰值用；0 = 立即返回）。</summary>
             public int DelayMs { get; set; }
 
-            public int ListCalls { get; private set; }
+            /// <summary>
+            /// 被调次数。**必须原子读** —— 并发扫描（≤4 路）会在同一毫秒进这个方法，
+            /// 普通的 <c>ListCalls++</c> 会丢更新，导致 remote-index-scan-concurrency 偶发
+            /// 少算一次（2026-11-30 实测：13 次调用被读成 12，判据要求 ≥13）。
+            /// </summary>
+            public int ListCalls { get { return System.Threading.Volatile.Read(ref _listCalls); } }
             public int PeakConcurrency { get { return _peak; } }
+
+            private int _listCalls;
 
             private int _active;
             private int _peak;
@@ -11090,7 +11358,7 @@ namespace QuickNote.Cs
 
             public async Task<IReadOnlyList<FileStore.FileEntry>> ListAsync(string path, CancellationToken ct = default)
             {
-                ListCalls++;
+                Interlocked.Increment(ref _listCalls);
                 int now = Interlocked.Increment(ref _active);
                 int observed;
                 while (now > (observed = Volatile.Read(ref _peak))
@@ -11669,7 +11937,7 @@ namespace QuickNote.Cs
             // 带 --ui 时按块1 契约：SELFTEST FAIL <通过数>/15
             //   （--batchb=/20，--batche=/25，--batchc=/30，--batchd=/35，--batch-e2=/40，--batch-f2=/45）
             int total = 15;
-            if (ui && HasBatchZFlag()) total = 250;
+            if (ui && HasBatchZFlag()) total = 255;
             else if (ui && HasBatchYFlag()) total = 158;
             else if (ui && HasBatchXFlag()) total = 144;
             else if (ui && HasBatchWFlag()) total = 141;
