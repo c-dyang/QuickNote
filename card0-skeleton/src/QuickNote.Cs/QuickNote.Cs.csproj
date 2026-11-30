@@ -29,9 +29,9 @@
          · IncludeSourceRevisionInInformationalVersion=false 是必须的 —— 默认 SDK 会把
            SourceRevisionId 拼成 "版本+sha"，而 version 开关的契约输出只有版本号；
          · 版本线随发布 tag 走日期（2026.11.29 ⇄ tag 2026-11-29），升级检查据此比较。 -->
-    <Version>2026.11.29</Version>
-    <FileVersion>2026.11.29.0</FileVersion>
-    <InformationalVersion>2026.11.29</InformationalVersion>
+    <Version>2026.11.30</Version>
+    <FileVersion>2026.11.30.0</FileVersion>
+    <InformationalVersion>2026.11.30</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Product>QuickNote</Product>
     <Company>c-dyang</Company>
