@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.IO;
@@ -3139,7 +3139,7 @@ namespace QuickNote.Cs
         private void OnPreviewClick(object sender, RoutedEventArgs e) { PreviewCurrentTab(); }
 
         /// <summary>
-        /// 卡AA：工具栏「今日日记」。取今天 → 确保 <c>&lt;journal_dir&gt;/&lt;YYYY-MM-DD&gt;.md</c> 存在
+        /// 卡AA：工具栏「日记」。取今天 → 确保 <c>&lt;journal_dir&gt;/&lt;YYYY-MM-DD&gt;.md</c> 存在
         /// （存在则原样复用，mtime 不变）→ 用主窗打开。幂等，可反复点。
         /// </summary>
         private async void OnTodayDiaryClick(object sender, RoutedEventArgs e)
@@ -3150,8 +3150,8 @@ namespace QuickNote.Cs
             }
             catch (Exception ex)
             {
-                Log.Error("今日日记：打开失败 " + ex);
-                SetStatus("今日日记：打开失败（详见日志）");
+                Log.Error("日记：打开失败 " + ex);
+                SetStatus("日记：打开失败（详见日志）");
             }
         }
 
@@ -3164,14 +3164,14 @@ namespace QuickNote.Cs
             DailyNoteResult note = await DailyNoteService.EnsureForConfigAsync(_config, day).ConfigureAwait(true);
             if (note == null)
             {
-                SetStatus("今日日记：先在 设置 → 本地 → 日记目录 里填一个目录");
-                Log.Warn("今日日记：未配置（journal_dir 为空 / store 不可用），不写任何文件");
+                SetStatus("日记：先在 设置 → 本地 → 日记目录 里填一个目录");
+                Log.Warn("日记：未配置（journal_dir 为空 / store 不可用），不写任何文件");
                 return null;
             }
 
             OpenStorePath(note.Store, note.Path);
             SetStatus((note.Created ? "已新建日记：" : "已打开日记：") + note.Path);
-            Log.Info("今日日记：" + (note.Created ? "新建" : "复用") + " " + note.Path
+            Log.Info("日记：" + (note.Created ? "新建" : "复用") + " " + note.Path
                      + " backend=" + note.Backend);
             return note;
         }

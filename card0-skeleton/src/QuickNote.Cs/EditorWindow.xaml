@@ -165,7 +165,9 @@
                            Appearance="Transparent" Padding="10,4" Margin="0,0,2,0"
                            Click="OnPreviewClick" />
                 <!-- 卡AA：日记是「一天一个 md」，按需创建 —— 只有一个按钮，没有定时器、不补建 -->
-                <ui:Button x:Name="TodayDiaryButton" Content="今日日记"
+                <!-- 2026-12-01：文案精简「今日日记」→「日记」，补 SymbolRegular 图标（此前是唯一无图标的工具栏按钮） -->
+                <ui:Button x:Name="TodayDiaryButton" Content="日记"
+                           Icon="{ui:SymbolIcon Notebook24}"
                            Appearance="Transparent" Padding="10,4" Margin="0,0,2,0"
                            Click="OnTodayDiaryClick"
                            ToolTip="打开今天的日记（没有就按模板建一个；已有的一个字节都不改）" />
