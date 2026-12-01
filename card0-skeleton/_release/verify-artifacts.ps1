@@ -47,6 +47,13 @@ foreach ($need in @('Everything64.dll', 'getsel-ahk.exe', 'getsel.ahk', 'README.
 }
 $panelOk = Test-Path (Join-Path (Split-Path $exe -Parent) 'card3-panel\panel.html')
 Assert $panelOk '随包 card3-panel\panel.html' ''
+# 2026-12-01：预览主题是运行时资源，必须随包（2026.11.29 那版漏过，写法见 package.ps1 第 3 节）
+$themeDir = Join-Path (Split-Path $exe -Parent) 'data\preview-themes'
+$cssCount = if (Test-Path $themeDir) { @(Get-ChildItem $themeDir -File -Filter '*.css' -ErrorAction SilentlyContinue).Count } else { 0 }
+Assert ($cssCount -ge 3) "随包 data\preview-themes\*.css（实际 $cssCount 个，要求 ≥3）" ''
+# 用户自定义主题绝不随包（升级不覆盖）
+$customLeak = Test-Path (Join-Path (Split-Path $exe -Parent) 'data\preview-custom')
+Assert (-not $customLeak) '包里没有用户主题（data\preview-custom）' ''
 $cfgLeak = Test-Path (Join-Path (Split-Path $exe -Parent) 'data\quicknote_config.json')
 Assert (-not $cfgLeak) '包里没有用户配置（data\quicknote_config.json）' ''
 

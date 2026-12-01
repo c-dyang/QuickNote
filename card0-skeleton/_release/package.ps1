@@ -1,4 +1,4 @@
-﻿param(
+param(
   [string]$Version = '3.0.0',
   [switch]$SkipBuild
 )
@@ -36,6 +36,18 @@ if (Test-Path (Join-Path $bin 'runtimes')) {
   Copy-Item (Join-Path $bin 'runtimes') -Destination $root -Recurse -Force
 }
 "  顶层文件 $((Get-ChildItem $root -File).Count) 个"
+
+# 2026-12-01：预览主题必须随包（数据在 data\preview-themes，用户主题 preview-custom 不随包）。
+# 旧版只挑 bin 顶层 exe/config/dll，子目录被整段漏掉 ⇒ 2026.11.29 那版发布包没有 css。
+# 交付结构：<包根>\data\preview-themes\*.css（与 exe 同级 data，运行时按 exe 同级解析）。
+$themesSrc = Join-Path $bin 'data\preview-themes'
+if (-not (Test-Path $themesSrc)) { throw "缺随包主题目录：$themesSrc（先 dotnet build）" }
+$themesDst = Join-Path $root 'data\preview-themes'
+New-Item -ItemType Directory -Force -Path $themesDst | Out-Null
+Copy-Item (Join-Path $themesSrc '*.css') -Destination $themesDst -Force
+$cssCount = (Get-ChildItem $themesDst -File -Filter '*.css').Count
+if ($cssCount -lt 3) { throw "随包主题不足 3 个 .css（实际 $cssCount，检查 $themesSrc）" }
+"  随包主题 $cssCount 个 .css → data\preview-themes"
 
 # 卡N：本机日历库与它的 ICS 依赖必须在包里（03:34 那版就是漏了 LocalCal.dll）
 $calendarDlls = @('LocalCal.dll', 'Ical.Net.dll', 'NodaTime.dll', 'Portable.System.DateTimeOnly.dll')
