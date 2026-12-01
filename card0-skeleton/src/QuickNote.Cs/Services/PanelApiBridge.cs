@@ -589,9 +589,13 @@ namespace QuickNote.Cs.Services
         }
 
         /// <summary>
-        /// 链接前缀：**只认 <c>calendar_link_base</c>**（CalDAV/WebDAV 各自独立，互不推导）。
-        /// 没填 ⇒ 返回 null ⇒ 事件不写链接（宁可空着，不借 WebDAV 地址），
-        /// 因为群晖这类服务 CalDAV 与 WebDAV 端口不同，借用一定错。
+        /// 链接前缀：优先 <c>calendar_link_base</c>；没填则回退到 WebDAV 地址（2026-12-01 改）。
+        /// 
+        /// 旧实现只认 calendar_link_base，理由是「群晖 CalDAV 与 WebDAV 端口不同，借用一定错」。
+        /// 但链接指向的是 **md 文件**（住在 WebDAV 上），不是日历界面 —— 用 WebDAV 的
+        /// host:port 从语义上才是对的。留空的实际后果是事件里只有相对路径，手机上点不开
+        /// （2026-12-01 用户实测），所以改为：显式配置优先、WebDAV 兜底。
+        /// 两者都没有 ⇒ 返回 null ⇒ 事件里退回相对路径。
         /// </summary>
         internal static string ResolveLinkBase(QuickNoteConfig config)
         {
@@ -600,9 +604,15 @@ namespace QuickNote.Cs.Services
             string root = (config.WebDavRoot ?? string.Empty).Trim();
 
             string explicitBase = (config.CalendarLinkBase ?? string.Empty).Trim();
-            if (explicitBase.Length == 0) return null;
+            if (explicitBase.Length > 0) return DayBindingStore.ComposeLinkBase(explicitBase, root);
 
-            return DayBindingStore.ComposeLinkBase(explicitBase, root);
+            string davUrl = (config.WebDavUrl ?? string.Empty).Trim();
+            if (davUrl.Length > 0 && DayBindingStore.IsAbsoluteHttpUrl(davUrl))
+            {
+                return DayBindingStore.ComposeLinkBase(davUrl, root);
+            }
+
+            return null;
         }
 
         private PanelApiResponse HandleBind(string body)

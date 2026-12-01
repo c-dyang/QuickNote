@@ -110,6 +110,13 @@ namespace QuickNote.Cs.Services
         /// </summary>
         internal const int MdLayerTimeoutMs = 4000;
 
+        /// <summary>
+        /// 点击某条事件时探「这条 md 在不在」的上限。2026-12-01：这个探测已从展开路径
+        /// 挪到点击路径，但即便在点击路径也必须封顶 —— 群晖 WebDAV 对不存在/畸形路径
+        /// 可能几十秒不返回（历史上 100 s 那条就是这么来的）。
+        /// </summary>
+        internal const int ExistenceProbeTimeoutMs = 3000;
+
         // ============================================================
         // 列表：日历为主，md 补 orphan
         // ============================================================
@@ -188,37 +195,24 @@ namespace QuickNote.Cs.Services
                 // mdExists、**没有落到 item.Path**，于是面板点日历条目永远「条目没有 md 路径」。
                 // 这里把解析出的路径直接塞进 item，点击即可打开。
                 //
-                // 卡Q：DESCRIPTION 现在写的是**完整绝对 URL**。先用 calendar_link_base 做前缀剥离，
-                // 剥不掉再走老的「正文里找 .md 路径」；两者都失败但确实是一条 http(s) 链接 ⇒
-                // 按 kind:"url" 交给系统浏览器（**不许猜路径**）。
+                // 2026-12-01：展开面板**只解事件级字段**，不解算「这条 md 到底在不在」。
+                // 原来这里会对每条事件 await MdFileExistsAsync(...) —— 那是一次 WebDAV 请求，
+                // 无超时；撞上不存在的路径/慢响应就挂死整个 ListAsync，面板永久「日历加载中」。
+                // 现在：只做字符串剥离（微秒级、零网络）；存在性校验推迟到点击
+                // （PanelApiBridge 的 /api/panel/open 带超时探一次）。
+                // 徽标(dots)不受影响 —— 它在下面按 events[].Date 无条件计数，本来就不读备注。
                 string descriptionPath;
-                if (PimBinding.TryStripLinkBase(ev.Description, LinkBase, out descriptionPath))
+                if (PimBinding.TryStripLinkBase(ev.Description, LinkBase, out descriptionPath)
+                    || PimBinding.TryGetMdPath(ev.Description, _dir, out descriptionPath))
                 {
                     item.Path = descriptionPath;
                     item.RelPath = descriptionPath;
                     item.Backend = "webdav";
-                    if (!mdExists)
-                    {
-                        mdExists = await MdFileExistsAsync(descriptionPath).ConfigureAwait(true);
-                    }
                 }
-                else if (PimBinding.TryGetMdPath(ev.Description, _dir, out descriptionPath))
+                else if (PimBinding.TryGetHttpUrl(ev.Description, out string absoluteUrl))
                 {
-                    item.Path = descriptionPath;
-                    if (!mdExists)
-                    {
-                        mdExists = await MdFileExistsAsync(descriptionPath).ConfigureAwait(true);
-                    }
-                }
-                else
-                {
-                    string absoluteUrl;
-                    if (PimBinding.TryGetHttpUrl(ev.Description, out absoluteUrl))
-                    {
-                        item.Path = absoluteUrl;
-                        item.Backend = "url";
-                        mdExists = false;
-                    }
+                    item.Path = absoluteUrl;
+                    item.Backend = "url";
                 }
 
                 item.Binding = PimBinding.TextOf(PimBinding.Classify(mdExists, true));
@@ -645,9 +639,17 @@ namespace QuickNote.Cs.Services
                 TaskContinuationOptions.ExecuteSynchronously);
         }
 
+        /// <summary>
+        /// 这条 md 在不在。2026-12-01：**不再出现在展开路径上**（那会挂死面板），
+        /// 只在点击某条事件时调用；并且**必须带超时** —— WebDAV 对不存在/畸形路径
+        /// 可能长时间不返回，没有上限就等于把 UI 交出去。
+        /// </summary>
         private async Task<bool> MdFileExistsAsync(string path)
         {
             if (string.IsNullOrEmpty(path)) return false;
+
+            // 绝对 http(s) 地址永远不是本机路径，直接否定（防止把 URL 当文件路径去探）
+            if (path.IndexOf("://", StringComparison.Ordinal) >= 0) return false;
 
             if (Path.IsPathRooted(path))
             {
@@ -658,8 +660,14 @@ namespace QuickNote.Cs.Services
             if (_store == null) return false;
             try
             {
-                await _store.ReadTextAsync(string.IsNullOrEmpty(_dir) ? path : _dir + "/" + path)
-                            .ConfigureAwait(true);
+                Task<string> read = _store.ReadTextAsync(string.IsNullOrEmpty(_dir) ? path : _dir + "/" + path);
+                Task done = await Task.WhenAny(read, Task.Delay(ExistenceProbeTimeoutMs)).ConfigureAwait(true);
+                if (done != read)
+                {
+                    Log.Warn("面板：探存在性超时（" + ExistenceProbeTimeoutMs + "ms），按「不在」处理：" + path);
+                    return false;
+                }
+                await read.ConfigureAwait(true);
                 return true;
             }
             catch (Exception)
