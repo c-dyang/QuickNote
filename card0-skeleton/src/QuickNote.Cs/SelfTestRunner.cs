@@ -7960,10 +7960,13 @@ namespace QuickNote.Cs
                     string body = boot.Body ?? string.Empty;
                     docKinds = CountOf(body, "\"kind\":\"");
 
-                    // 独立配置：没填 calendar_link_base ⇒ 解析结果为 null（不借 WebDAV 地址）
+                    // 2026-12-01 语义变更：没填 calendar_link_base ⇒ 回退 WebDAV 地址（此前返回 null，
+                    // 后果是事件里只有相对路径、手机上点不开）。优先级：显式配置 > WebDAV。
                     QuickNoteConfig noLinkCfg = WriteTempJournalConfig(
                         Path.Combine(bootDir, "cfg-nolink.json"), Path.Combine(bootDir, "root"), "journal");
-                    bool independentOk = PanelApiBridge.ResolveLinkBase(noLinkCfg) == null;
+                    string fallbackBase = PanelApiBridge.ResolveLinkBase(noLinkCfg);
+                    bool independentOk = string.Equals(fallbackBase, "http://127.0.0.1:5005/Notes",
+                                                       StringComparison.Ordinal);
 
                     docsOk = boot.StatusCode == 200
                              && b1.Body.IndexOf("\"count\":1", StringComparison.Ordinal) >= 0

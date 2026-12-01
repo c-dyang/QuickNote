@@ -2748,21 +2748,40 @@ namespace QuickNote.Cs
             };
 
             var grid = new Grid { Margin = new Thickness(16) };
-            for (int r = 0; r < 4; r++) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            for (int r = 0; r < 3; r++) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(80) });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
             var datePicker = new DatePicker { SelectedDate = DateTime.Today, Margin = new Thickness(0, 0, 0, 8) };
             var calBox = new ComboBox { Margin = new Thickness(0, 0, 0, 8) };
+            // 2026-12-01：下拉显示「日历名（id）」而不是裸 id；默认选中设置里的默认日历。
+            // 名字来源 = CalDAV ListCalendarsAsync（和面板同一条链路）；拉不到就退回裸 id，不阻断绑定。
+            var calIds = new List<string> { string.Empty };   // 与 calBox 项一一对应，索引 0 = 不绑日历
             calBox.Items.Add("（只绑日期，不绑日历）");
-            if (_config.CalDavSyncIds != null)
-                foreach (string id in _config.CalDavSyncIds) calBox.Items.Add(id);
-            calBox.SelectedIndex = calBox.Items.Count > 1 ? 1 : 0;
 
-            var modeBox = new ComboBox { Margin = new Thickness(0, 0, 0, 12) };
-            modeBox.Items.Add("event（一事件一文件）");
-            modeBox.Items.Add("day（归到当天汇总）");
-            modeBox.SelectedIndex = 0;
+            Dictionary<string, string> calNames = await TryGetCalendarNamesAsync().ConfigureAwait(true);
+            if (_config.CalDavSyncIds != null)
+            {
+                foreach (string id in _config.CalDavSyncIds)
+                {
+                    string nm;
+                    string text = calNames.TryGetValue(id, out nm) && !string.IsNullOrWhiteSpace(nm)
+                        ? nm + "（" + id + "）"
+                        : id;
+                    calBox.Items.Add(text);
+                    calIds.Add(id);
+                }
+            }
+
+            int selIndex = 0;
+            string defCal = (_config.CalDavDefaultId ?? string.Empty).Trim();
+            if (defCal.Length > 0)
+            {
+                int k = calIds.IndexOf(defCal);
+                if (k > 0) selIndex = k;
+            }
+            if (selIndex == 0 && calBox.Items.Count > 1) selIndex = 1;
+            calBox.SelectedIndex = selIndex;
 
             var ok = new Button { Content = "写入", Width = 88, Height = 32, IsDefault = true, Margin = new Thickness(0, 0, 8, 0) };
             var cancel = new Button { Content = "取消", Width = 88, Height = 32, IsCancel = true };
@@ -2770,10 +2789,11 @@ namespace QuickNote.Cs
             buttons.Children.Add(ok);
             buttons.Children.Add(cancel);
 
+            // 2026-12-01：删掉「模式」下拉 —— 它从来没生效过（Write 的第 4 参数一直传 null，
+            // 事件一律按 event 写、md 也只记日期与日历），留着只会让人以为能选。
             AddSettingRow(grid, 0, "日期", datePicker);
             AddSettingRow(grid, 1, "日历", calBox);
-            AddSettingRow(grid, 2, "模式", modeBox);
-            Grid.SetRow(buttons, 3);
+            Grid.SetRow(buttons, 2);
             Grid.SetColumn(buttons, 1);
             grid.Children.Add(buttons);
             dialog.Content = grid;
@@ -2785,8 +2805,10 @@ namespace QuickNote.Cs
 
             DateTime when = datePicker.SelectedDate ?? DateTime.Today;
             string dateText = when.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
-            string calendar = calBox.SelectedIndex > 0 ? (calBox.SelectedItem as string ?? string.Empty) : string.Empty;
-            string mode = modeBox.SelectedIndex == 1 ? "day" : "event";
+            // 显示文本是「名字（id）」，真正写进 front matter / 建事件的是纯 id
+            string calendar = calBox.SelectedIndex > 0 && calBox.SelectedIndex < calIds.Count
+                ? calIds[calBox.SelectedIndex]
+                : string.Empty;
 
             try
             {
@@ -2804,15 +2826,59 @@ namespace QuickNote.Cs
                 if (doc != null && doc.Editor != null && string.Equals(doc.Path, path, StringComparison.OrdinalIgnoreCase))
                     doc.Editor.SetTextFromExternal(updated);
 
-                SetStatus("已绑定到 " + dateText + (calendar.Length > 0 ? " / " + calendar : "") + "（" + mode + "）");
+                SetStatus("已绑定到 " + dateText + (calendar.Length > 0 ? " / " + calendar : ""));
                 Toast("已绑定", dateText + (calendar.Length > 0 ? " · " + calendar : ""));
-                Log.Info("绑定到日期：" + path + " date=" + dateText + " cal=" + (calendar.Length > 0 ? calendar : "-") + " mode=" + mode);
+                Log.Info("绑定到日期：" + path + " date=" + dateText + " cal=" + (calendar.Length > 0 ? calendar : "-"));
             }
             catch (Exception ex)
             {
                 Log.Error("绑定到日期失败：" + ex);
                 Toast("绑定失败", ex.Message);
             }
+        }
+
+        /// <summary>
+        /// 2026-12-01：日历 id → 显示名，给「绑定到日期」下拉用。
+        /// 拉不到返回空表（调用方退回裸 id，不阻断绑定）；5s 上限，避免群晖慢响应卡住对话框
+        /// （列日历实测约 2.4s）。
+        /// </summary>
+        private async Task<Dictionary<string, string>> TryGetCalendarNamesAsync()
+        {
+            var map = new Dictionary<string, string>(StringComparer.Ordinal);
+            try
+            {
+                string url = (_config.CalDavUrl ?? string.Empty).Trim();
+                string user = (_config.CalDavUser ?? string.Empty).Trim();
+                string password = _config.CalDavPassword ?? string.Empty;
+                if (url.Length == 0 || user.Length == 0 || password.Length == 0)
+                {
+                    url = (_config.WebDavUrl ?? string.Empty).Trim();
+                    user = (_config.WebDavUser ?? string.Empty).Trim();
+                    password = _config.WebDavPassword ?? string.Empty;
+                }
+                if (url.Length == 0 || user.Length == 0 || password.Length == 0) return map;
+
+                using (var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
+                {
+                    CalDavService.ICalendarService cal =
+                        new CalDavService.CalDavServiceFactory().Create(url, user, password);
+                    IReadOnlyList<CalDavService.CalendarInfo> list =
+                        await cal.ListCalendarsAsync(cts.Token).ConfigureAwait(true);
+                    if (list != null)
+                    {
+                        foreach (CalDavService.CalendarInfo ci in list)
+                        {
+                            if (!string.IsNullOrWhiteSpace(ci.Id)) map[ci.Id] = ci.DisplayName ?? string.Empty;
+                        }
+                    }
+                }
+                Log.Info("绑定到日期：取到 " + map.Count + " 个日历名");
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("绑定到日期：取日历名失败，下拉回退显示 id：" + ex.Message);
+            }
+            return map;
         }
 
         /// <summary>
