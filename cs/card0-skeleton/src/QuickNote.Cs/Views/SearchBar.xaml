@@ -1,0 +1,45 @@
+﻿<UserControl x:Class="QuickNote.Cs.Views.SearchBar"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+             Height="34"
+             Visibility="Collapsed"
+             Background="Transparent"
+             UseLayoutRounding="True">
+    <!--
+        搜索条：一行「输入框 + 上一个 / 下一个 / 关闭」，贴在状态栏上方。
+        查找/循环归批D（域 11，见 SearchBar.xaml.cs）；快捷键 F3 / Shift+F3 / Enter / Shift+Enter。
+        批J：控件换成 WPF-UI（ui:TextBox / ui:Button + SymbolRegular 图标），布局与行为不变。
+    -->
+    <Border BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}" BorderThickness="0,1,0,1" Background="Transparent">
+        <Grid Margin="6,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+
+            <!-- 卡K1 §5：与其它输入框同一条纪律 —— 不再用 Height 钉死行高（缩放时中文字会被截） -->
+            <ui:TextBox x:Name="Query" Grid.Column="0"
+                        MinHeight="28" Margin="0,0,6,0"
+                        Padding="6,4"
+                        PlaceholderText="查找当前标签..."
+                        VerticalAlignment="Center"
+                        VerticalContentAlignment="Center" />
+
+            <ui:Button x:Name="PrevButton" Grid.Column="1" Content="上一个"
+                       Icon="{ui:SymbolIcon ArrowUp24}"
+                       Height="28" MinWidth="0" Padding="8,0" Margin="0,0,4,0"
+                       VerticalAlignment="Center" Click="OnPrevClick" />
+            <ui:Button x:Name="NextButton" Grid.Column="2" Content="下一个"
+                       Icon="{ui:SymbolIcon ArrowDown24}"
+                       Height="28" MinWidth="0" Padding="8,0" Margin="0,0,4,0"
+                       VerticalAlignment="Center" Click="OnNextClick" />
+            <ui:Button x:Name="CloseButton" Grid.Column="3" Content="关闭"
+                       Icon="{ui:SymbolIcon Dismiss24}"
+                       Height="28" MinWidth="0" Padding="8,0"
+                       VerticalAlignment="Center" Click="OnCloseClick" />
+        </Grid>
+    </Border>
+</UserControl>

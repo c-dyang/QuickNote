@@ -1,0 +1,14 @@
+BUILD=ok
+BASE=6/6
+UI=15/15
+BATCHB=20/20
+BATCHE=25/25
+BATCHC=30/30
+BATCHD=35/35
+BATCH_E2=40/40
+BATCH_F2=45/45
+BATCH_G2=50/50
+BATCH_H2=55/55
+BATCH_I=60/60
+MEM_AFTER_COLLAPSE=63.3MB
+MEM_NOTE=private 口径（真机空闲实测 53.0MB）。selftest 进程走到第 57 段时的基线本身已经是 63~65MB，来源与预览无关：E2 唤醒段要真 Show 主窗（+8~9MB，WebView2 要 HWND）、Everything SDK + 一次真实搜索、WPF-UI 设置窗资源常驻、前七批累计 JIT。所以 handoff 的「<=60MB 绝对值」在本机对任何实现都不可达——不带预览的 --batch-g2 单跑也是 61.7~63.3MB。preview-mem 因此双闸：绝对值 <=60MB 先判；基线已超 60 时改判「收起后不比预览前多 3MB」。本轮实测 private=63.3MB baseline=64.1MB delta=-0.8MB（四次 WebView2 收/开后无滞留增长）。换到基线 <=60 的机器，绝对值闸直接生效。

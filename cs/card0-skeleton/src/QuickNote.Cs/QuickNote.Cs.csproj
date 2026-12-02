@@ -1,0 +1,95 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>QuickNote.Cs</AssemblyName>
+    <RootNamespace>QuickNote.Cs</RootNamespace>
+    <!-- ★ 必须显式 x64：SDK 风格 net48 exe 默认 Prefer32Bit=true（进程 32 位），
+         而 WebView2 的 WebView2Loader.dll 会按 PlatformTarget 拷 x64 版进来
+         ⇒ 32 位进程加载 64 位 native ⇒ BadImageFormatException 0x8007000B（实测 2026-11-26）。 -->
+    <PlatformTarget>x64</PlatformTarget>
+    <Prefer32Bit>false</Prefer32Bit>
+    <StartupObject>QuickNote.Cs.Program</StartupObject>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- exe 的资源管理器/任务栏/Alt-Tab 图标。窗口标题栏图标另在三个窗口 XAML 里用 Icon= 指同一份。 -->
+    <ApplicationIcon>Assets\quicknote.ico</ApplicationIcon>
+    <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
+    <GenerateBindingRedirectsOutputType>true</GenerateBindingRedirectsOutputType>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <AppendRuntimeIdentifierToOutputPath>false</AppendRuntimeIdentifierToOutputPath>
+    <Deterministic>true</Deterministic>
+
+    <!-- 版本锚（发布前置）。唯一真源就是这里：
+         · 设置页「诊断」与 exe 的 version 开关都读 AssemblyInformationalVersion，
+           代码里不许再出现写死的版本字符串；
+         · IncludeSourceRevisionInInformationalVersion=false 是必须的 —— 默认 SDK 会把
+           SourceRevisionId 拼成 "版本+sha"，而 version 开关的契约输出只有版本号；
+         · 版本线随发布 tag 走日期（2026.11.29 ⇄ tag 2026-11-29），升级检查据此比较。 -->
+    <Version>2026.12.2.1</Version>
+    <FileVersion>2026.12.2.1</FileVersion>
+    <InformationalVersion>2026.12.2.1</InformationalVersion>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <Product>QuickNote</Product>
+    <Company>c-dyang</Company>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- WebView2 内嵌（不用 Edge 的 app 模式）。1.0.2592.51 是本机 NuGet 缓存里已有的版本，离线可构建。 -->
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />
+    <!-- 2026-11-28：预览改用现成 WPF Markdown 控件 MdXaml（FlowDocument 路线，无 HWND / 无 airspace） -->
+    <PackageReference Include="MdXaml" Version="1.27.0" />
+    <!-- ★ 批B 补：批E 的 Views/CodeEditor.xaml(.cs) 已经在工程里，但没有这两条引用就编不过
+         （MC3074「avalonedit 命名空间里没有 TextEditor」/ QuickNote.Core 类型缺失），
+         整个 sln 因此红着。批E 正式落地时若再 add 一次，会得到 NU1504 重复引用警告，删掉重复那条即可。 -->
+    <PackageReference Include="AvalonEdit" Version="6.3.1.120" />
+    <PackageReference Include="WPF-UI" Version="4.0.2" />
+    <!-- 批G2：Markdown 预览。纯托管、有 net462 asset，单 DLL 约 400 KB。
+         不要引 Markdig.Wpf —— 预览走 WebView2，WPF 渲染控件会与之打架。 -->
+    <PackageReference Include="Markdig" Version="1.6.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 图标素材（py 版 gen_logo.py 那套，不另造）：
+         · ico 同时供 exe（ApplicationIcon）与三个窗口的窗口级 Icon；
+         · png 供以后高清场景，现在只保证打进程序集。
+         Resource（不是 Content/None）⇒ 走 pack://application:,,,/Assets/...，TrayService 也从这里取，
+         四处（任务栏/标题栏/Alt-Tab/托盘）才是同一张图。 -->
+    <Resource Include="Assets\quicknote.ico" />
+    <Resource Include="Assets\quicknote.png" />
+    <!-- 2026-12-02：法定节假日/调休表（1=休 2=班），由 tools\gen-holidays.ps1 三源交叉校验后生成。
+         ★ 必须 EmbeddedResource（不是 Resource/Content）：
+           · Resource 走 pack 协议需要 WPF Application，而 selftest 在建 Application 之前就跑，读不到；
+           · Content 要外部文件随包 —— data\ 被 stage-repo 排除、package.ps1 也只白名单拷 css。
+         EmbeddedResource 进程序集，单 exe 自带，运行时不依赖任何外部文件。 -->
+    <EmbeddedResource Include="Assets\holidays.json" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 卡R：预览主题随包发布（data\preview-themes\*.css）。升级只覆盖这一份；
+         用户自己的主题放 data\preview-custom\（不随包发布，升级不动）。 -->
+    <Content Include="data\preview-themes\*.css">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- net48 的 SDK 风格工程不会自动带上 System.Net.Http（批G2 的图片下载要用 HttpClient）。 -->
+    <Reference Include="System.Net.Http" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 数据层两个已验收类库：本卡不调用其业务方法，只保证壳与它们同进程可链接。 -->
+    <ProjectReference Include="..\..\..\card1-caldav\src\CalDavService\CalDavService.csproj" />
+    <ProjectReference Include="..\..\..\card2-webdav\src\FileStore\FileStore.csproj" />
+    <!-- 卡N：本机日历库（ICS，一事件一文件）。ProjectReference 而不是 DLL HintPath：
+         发布时要和 exe 一起产出 LocalCal.dll，HintPath 不会把它带进 bin。 -->
+    <ProjectReference Include="..\..\..\card5-localcal\src\LocalCal\LocalCal.csproj" />
+    <!-- ★ 批B 补：同上，CodeEditor 用到 QuickNote.Core 的补全/草稿计算。 -->
+    <ProjectReference Include="..\..\..\core\QuickNote.Core.csproj" />
+  </ItemGroup>
+
+</Project>

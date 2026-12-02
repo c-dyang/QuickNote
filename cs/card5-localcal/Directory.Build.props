@@ -1,0 +1,35 @@
+<Project>
+
+  <!--
+    card5-localcal 下所有工程共用同一份「预构建 DLL」引用。
+
+    故意用 HintPath 而不是 ProjectReference：_refs-20261128 里是已经构建好的产物，
+    与本卡并行的其它卡正在构建 card0/card1/card2，ProjectReference 会去抢对方的 obj/bin 锁。
+  -->
+  <ItemGroup>
+    <Reference Include="CalDavService">
+      <HintPath>$(MSBuildThisFileDirectory)..\_refs-20261128\CalDavService.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="FileStore">
+      <HintPath>$(MSBuildThisFileDirectory)..\_refs-20261128\FileStore.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="CalDAVNet">
+      <HintPath>$(MSBuildThisFileDirectory)..\_refs-20261128\CalDAVNet.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <!--
+      Ical.Net 只能走 PackageReference：_refs 里那份 Ical.Net.dll 的 netstandard2.0 依赖闭包
+      （System.Memory / System.Buffers / System.Runtime.CompilerServices.Unsafe / ...）不在 _refs 里，
+      而 <Reference> 不会把依赖传递到引用方，手工补 6 个 shim 只会把版本号钉死在 csproj 里。
+      这里用的就是 card1 同一个版本 5.2.4（本机 NuGet 缓存已有，无需联网），拿到的是同一份程序集。
+    -->
+    <PackageReference Include="Ical.Net" Version="5.2.4" />
+  </ItemGroup>
+
+</Project>
+

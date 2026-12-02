@@ -1,0 +1,46 @@
+<Page x:Class="QuickNote.Cs.Views.SettingsPages.HotkeyPage"
+      xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+      xmlns:c="clr-namespace:QuickNote.Cs.Views.Controls"
+      xmlns:views="clr-namespace:QuickNote.Cs.Views"
+      Title="热键"
+      Background="Transparent"
+      FontFamily="Microsoft YaHei UI, Segoe UI"
+      UseLayoutRounding="True">
+    <Page.Resources>
+        <Style TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
+        </Style>
+    </Page.Resources>
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Margin="24,20,24,28">
+
+            <Border Background="{DynamicResource ControlFillColorDefaultBrush}"
+                    BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
+                    BorderThickness="1" CornerRadius="6" Padding="16,2,16,2" Margin="0,0,0,14">
+                <StackPanel>
+                    <TextBlock Text="全局热键" FontSize="14" FontWeight="SemiBold" Margin="0,12,0,4" />
+                    <c:SettingRow Title="摘录">
+                        <views:HotkeyEntry x:Name="ExtractEntry" HorizontalAlignment="Left" />
+                    </c:SettingRow>
+                    <c:SettingRow Title="日历面板">
+                        <views:HotkeyEntry x:Name="PanelHotkeyEntry" HorizontalAlignment="Left" />
+                    </c:SettingRow>
+                    <c:SettingRow Title="唤醒窗口">
+                        <views:HotkeyEntry x:Name="WakeEntry" HorizontalAlignment="Left" />
+                    </c:SettingRow>
+                    <c:SettingRow Title="预览">
+                        <views:HotkeyEntry x:Name="PreviewEntry" HorizontalAlignment="Left" />
+                    </c:SettingRow>
+                    <c:SettingRow Title="悬浮置顶" IsLast="True">
+                        <views:HotkeyEntry x:Name="FloatEntry" HorizontalAlignment="Left" />
+                    </c:SettingRow>
+                    <TextBlock FontSize="12" TextWrapping="Wrap" Margin="0,10,0,12"
+                               Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                               Text="点击输入框直接按组合键收录，退格清空；留空 = 禁用。五个热键不得互相重复，且必须含 Ctrl/Alt/Shift/Win 中至少一个修饰键。热键修改需要重新注册，保存后下次启动生效。" />
+                </StackPanel>
+            </Border>
+
+        </StackPanel>
+    </ScrollViewer>
+</Page>

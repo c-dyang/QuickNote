@@ -1,0 +1,86 @@
+<Page x:Class="QuickNote.Cs.Views.SettingsPages.AppearancePage"
+      xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+      xmlns:c="clr-namespace:QuickNote.Cs.Views.Controls"
+      Title="外观"
+      Background="Transparent"
+      FontFamily="Microsoft YaHei UI, Segoe UI"
+      UseLayoutRounding="True">
+    <!--
+        卡R §2.3：外观组 = 界面主题 + 预览主题（CSS）+ 标签配色开关（占位）。
+        主题下拉扫两个目录：data\preview-themes（随包）与 data\preview-custom（用户自己的，升级不覆盖）。
+    -->
+    <Page.Resources>
+        <Style TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
+        </Style>
+    </Page.Resources>
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Margin="24,20,24,28">
+
+            <!-- ==================== 界面 ==================== -->
+            <Border Background="{DynamicResource ControlFillColorDefaultBrush}"
+                    BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
+                    BorderThickness="1" CornerRadius="6" Padding="16,2,16,2" Margin="0,0,0,14">
+                <StackPanel>
+                    <TextBlock Text="界面" FontSize="14" FontWeight="SemiBold" Margin="0,12,0,4" />
+                    <c:SettingRow Title="主题" IsLast="True">
+                        <StackPanel>
+                            <RadioButton x:Name="ThemeLightRadio" Content="浅色" GroupName="UiTheme" Margin="0,0,0,4" />
+                            <RadioButton x:Name="ThemeDarkRadio" Content="深色" GroupName="UiTheme" Margin="0,0,0,4" />
+                            <RadioButton x:Name="ThemeSystemRadio" Content="跟随系统" GroupName="UiTheme" />
+                        </StackPanel>
+                    </c:SettingRow>
+                    <TextBlock FontSize="12" TextWrapping="Wrap" Margin="0,10,0,12"
+                               Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                               Text="保存后即时生效；QM_THEME 环境变量存在时以它为准。" />
+                </StackPanel>
+            </Border>
+
+            <!-- ==================== 预览 ==================== -->
+            <Border Background="{DynamicResource ControlFillColorDefaultBrush}"
+                    BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
+                    BorderThickness="1" CornerRadius="6" Padding="16,2,16,2" Margin="0,0,0,14">
+                <StackPanel>
+                    <TextBlock Text="预览" FontSize="14" FontWeight="SemiBold" Margin="0,12,0,4" />
+                    <c:SettingRow Title="渲染引擎" Description="web = WebView2 + CSS 主题">
+                        <ComboBox x:Name="PreviewEngineBox" VerticalContentAlignment="Center">
+                            <ComboBoxItem Content="native（内置，轻量）" />
+                            <ComboBoxItem Content="web（WebView2，可换 CSS 主题）" />
+                        </ComboBox>
+                    </c:SettingRow>
+                    <c:SettingRow Title="预览主题" Description="data\preview-themes 与 preview-custom">
+                        <ComboBox x:Name="PreviewThemeBox" VerticalContentAlignment="Center" />
+                    </c:SettingRow>
+                    <c:SettingRow Title="主题文件" IsLast="True">
+                        <StackPanel Orientation="Horizontal">
+                            <Button x:Name="OpenThemeButton" Content="在编辑器打开当前 CSS"
+                                    Padding="12,0" Height="32" Click="OnOpenThemeClick" />
+                            <Button x:Name="ImportThemeButton" Content="导入主题…"
+                                    Padding="12,0" Height="32" Margin="8,0,0,0" Click="OnImportThemeClick" />
+                        </StackPanel>
+                    </c:SettingRow>
+                    <TextBlock FontSize="12" TextWrapping="Wrap" Margin="0,10,0,12"
+                               Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                               Text="主题 CSS 只暴露六个变量：--qn-fg / --qn-bg / --qn-font / --qn-code-bg / --qn-accent / --qn-maxw。导入的 .css 复制进 data\preview-custom（升级不覆盖）。引擎与主题都在保存后生效。" />
+                </StackPanel>
+            </Border>
+
+            <!-- ==================== 标签 ==================== -->
+            <Border Background="{DynamicResource ControlFillColorDefaultBrush}"
+                    BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
+                    BorderThickness="1" CornerRadius="6" Padding="16,2,16,2" Margin="0,0,0,14">
+                <StackPanel>
+                    <TextBlock Text="标签" FontSize="14" FontWeight="SemiBold" Margin="0,12,0,4" />
+                    <c:SettingRow Title="按类型配色" IsLast="True" Description="四类标签各一套底色">
+                        <CheckBox x:Name="TabColorByKindBox" Content="启用" VerticalAlignment="Center" />
+                    </c:SettingRow>
+                    <TextBlock FontSize="12" TextWrapping="Wrap" Margin="0,10,0,12"
+                               Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                               Text="四类：常驻草稿 / 临时草稿 / 本地文件 / 远端文件，浅色与深色主题各一套底色；关掉即回主题默认底色。" />
+                </StackPanel>
+            </Border>
+
+        </StackPanel>
+    </ScrollViewer>
+</Page>
