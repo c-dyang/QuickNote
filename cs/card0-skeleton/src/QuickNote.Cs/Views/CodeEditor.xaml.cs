@@ -492,6 +492,13 @@ namespace QuickNote.Cs.Views
             var indent = raw.Substring(0, raw.Length - trimmed.Length);
             var rebuilt = indent + "= " + expr + " = " + FormatNumber(value);
 
+            // 已定格且结果未变（`= 1+2 = 3` 再按回车）：不再接管，交还默认回车插入换行。
+            // 否则每次回车都重写同一行并 e.Handled=true → 光标被卡在这一行，永远换不了行（2026-12-24 用户报）。
+            if (string.Equals(rebuilt, raw, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
             using (doc.RunUpdate())
             {
                 doc.Replace(line.Offset, line.Length, rebuilt);

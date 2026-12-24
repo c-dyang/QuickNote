@@ -2082,6 +2082,24 @@ namespace QuickNote.Cs
             if (!calcOk) return false;
             passed++;
 
+            // ---- 21b. 已定格行再回车：不再接管（交还默认回车换行），不重复重写 ----
+            // 2026-12-24 回归：`= 1+2 = 3` 上再按 Enter 必须返回 false（TryDraftCalculation 不消费），
+            // 否则 OnPreviewKeyDown 永远 e.Handled=true → 光标卡在这一行换不了行。
+            bool calcAgainFree = false;
+            try
+            {
+                ed.Text = "= 1+2 = 3";
+                ed.Inner.CaretOffset = ed.Text.Length;
+                bool handledAgain = ed.RunDraftCalculation();
+                calcAgainFree = !handledAgain && ed.Text == "= 1+2 = 3";
+                if (!calcAgainFree)
+                    Log.Error("calc-again 实际: handled=" + handledAgain + " text='" + ed.Text + "'");
+            }
+            catch (Exception ex) { Log.Error("calc-again 异常: " + ex); }
+            Say("EDITOR calc-again ok=" + (calcAgainFree ? "true" : "false"));
+            if (!calcAgainFree) return false;
+            passed++;
+
             // ---- 22. 换行开关 ----
             bool wrapOk = false;
             try
