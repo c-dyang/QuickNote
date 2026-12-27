@@ -181,8 +181,8 @@ namespace QuickNote.Cs
     /// </summary>
     internal static class SelfTestRunner
     {
-        /// <summary>菜单项期望值：3 个顶级菜单 + 7 个命令项（卡VW 删掉「搜索文件…」，11 → 10）。</summary>
-        private const int ExpectedMenuItemCount = 10;
+        /// <summary>菜单项期望值：3 个顶级菜单 + 8 个命令项（卡VW 删掉「搜索文件…」，11 → 10；卡AE 新增「打印 A4…」，10 → 11）。</summary>
+        private const int ExpectedMenuItemCount = 11;
 
         /// <summary>加速键期望值：Ctrl+O / Ctrl+P（卡VW 删掉 Ctrl+Shift+F，3 → 2）。</summary>
         private const int ExpectedAcceleratorCount = 2;
@@ -417,7 +417,7 @@ namespace QuickNote.Cs
             if (batchW) total = 141;    // 130 + BATCH_W 的 11 条卡L 断言（剩余行为缺口）
             if (batchX) total = 144;    // 141 + BATCH_X 的 3 条卡R0 断言（版本锚 / 更新比较 / getsel 解析）
             if (batchY) total = 158;    // 144 + BATCH_Y 的 14 条（保留 8 条 + 卡AA 日记 6 条；另 11 条写侧断言随写侧退役）
-            if (batchZ) total = 256;    // 255（2026-11-30 基线）+ 2026-12-02 节假日表 1 条
+            if (batchZ) total = 259;    // 255（2026-11-30 基线）+ 2026-12-02 节假日表 1 条 + 卡AE 打印/Mermaid 3 条
 
             try
             {
@@ -598,7 +598,7 @@ namespace QuickNote.Cs
                 {
                     int batchIOk = await RunBatchIStepsAsync(window).ConfigureAwait(true);
                     passed += batchIOk;
-                    if (batchIOk != 5) return FailUi(passed, total);
+                    if (batchIOk != 8) return FailUi(passed, total);   // 5（预览面板）+ 3（卡AE 打印 HTML / Mermaid 渲染 / 错误回退）
                 }
 
                 // ---- 58~62. 批J：Acrylic / Fluent 控件 / Snackbar / 主题资源（--batch-j；后续批次也要先过）----
@@ -3142,6 +3142,13 @@ namespace QuickNote.Cs
                     ok++;
                 }
 
+                // ---- 卡AE：打印 A4 HTML + web 预览 Mermaid + 错误回退（插在 preview-render 之后、preview-mem 之前）----
+                {
+                    int cardAeOk = await RunCardAEPrintMermaidStepsAsync(window).ConfigureAwait(true);
+                    ok += cardAeOk;
+                    if (cardAeOk != 3) return ok;
+                }
+
                 // ---- 56. preview-dispose：收起后 CoreReady=false，再展开能重建（不抛异常）----
                 IPreviewPane before = window.CurrentPreviewPane;
                 window.ClosePreviewPane();
@@ -3211,6 +3218,190 @@ namespace QuickNote.Cs
                 Log.Error("批I selftest 异常: " + ex);
                 return ok;
             }
+        }
+
+        /// <summary>
+        /// 卡AE：三段落 —— print-html（纯函数生成自包含 A4 打印 HTML）/ preview-mermaid（web 预览
+        /// 把 ```mermaid 渲染成 SVG，DOM 回执断言）/ preview-mermaid-error（非法 mermaid 保留可读错误，
+        /// 不崩不白屏）。收尾把引擎与编辑器文本还原，并重新打开预览供 preview-dispose 使用。
+        /// 返回值 = 通过段数（0..3）。
+        /// </summary>
+        private static async Task<int> RunCardAEPrintMermaidStepsAsync(EditorWindow window)
+        {
+            int ok = 0;
+            string savedEngine = null;
+            TabDocument doc = null;
+            string savedText = null;
+            bool touchedPreview = false;
+
+            try
+            {
+                // ---- 卡AE-1. print-html：当前 markdown 文本 → 自包含打印 HTML（不读盘）----
+                const string sampleMd =
+                    "# 打印样例\n\n段落 **粗体** 与 `行内代码`。\n\n"
+                    + "| 列A | 列B |\n|---|---|\n| 1 | 2 |\n\n"
+                    + "```mermaid\ngraph TD\n  A[开始] --> B[结束]\n```\n";
+                string baseHref = PrintExportService.FileUrlForDirectory(
+                    Path.Combine(Path.GetTempPath(), "QuickNote selftest 目录", "笔记 子目录"));
+                string html = PrintExportService.BuildHtml(sampleMd, "打印样例", baseHref);
+
+                bool hasPage = html.IndexOf("@page", StringComparison.OrdinalIgnoreCase) >= 0;
+                bool hasA4 = html.IndexOf("A4", StringComparison.OrdinalIgnoreCase) >= 0;
+                bool hasPrint = html.IndexOf("window.print", StringComparison.OrdinalIgnoreCase) >= 0;
+                bool hasMermaidRef = html.IndexOf("mermaid.min.js", StringComparison.OrdinalIgnoreCase) >= 0;
+                bool noVirtualHost = html.IndexOf("qnpreview.local", StringComparison.OrdinalIgnoreCase) < 0;
+                bool hasCharset = html.IndexOf("<meta charset", StringComparison.OrdinalIgnoreCase) >= 0;
+                bool hasBase = html.IndexOf("<base href=\"file:///", StringComparison.OrdinalIgnoreCase) >= 0;
+                bool hasBody = html.IndexOf("粗体", StringComparison.Ordinal) >= 0
+                               && html.IndexOf("<table", StringComparison.OrdinalIgnoreCase) >= 0;
+                bool printHtmlOk = hasPage && hasA4 && hasPrint && hasMermaidRef
+                                   && noVirtualHost && hasCharset && hasBase && hasBody;
+                Say("UI print-html ok=" + Bool(printHtmlOk)
+                    + " page=" + Bool(hasPage) + " A4=" + Bool(hasA4)
+                    + " print=" + Bool(hasPrint) + " mermaid=" + Bool(hasMermaidRef)
+                    + " noVHost=" + Bool(noVirtualHost) + " charset=" + Bool(hasCharset)
+                    + " base=" + Bool(hasBase) + " body=" + Bool(hasBody));
+                if (!printHtmlOk)
+                {
+                    Log.Error("print-html 实际: len=" + html.Length
+                              + " page=" + hasPage + " A4=" + hasA4 + " print=" + hasPrint
+                              + " mermaid=" + hasMermaidRef + " noVHost=" + noVirtualHost
+                              + " charset=" + hasCharset + " base=" + hasBase + " body=" + hasBody
+                              + " baseHref=" + baseHref);
+                    return ok;
+                }
+                ok++;
+
+                // ---- 准备：临时切 web 引擎，走公开的 PreviewCurrentTabAsync / RefreshPreviewAsync ----
+                savedEngine = window.Config == null ? null : window.Config.PreviewEngine;
+                doc = window.EditorPane == null || window.EditorPane.Manager == null
+                    ? null : window.EditorPane.Manager.CurrentDocument;
+                if (doc == null || doc.Editor == null)
+                {
+                    Log.Error("卡AE：当前没有可用的编辑器文档");
+                    return ok;
+                }
+                savedText = doc.Editor.Text;
+
+                touchedPreview = true;
+                window.ClosePreviewPane();
+                await Task.Delay(120).ConfigureAwait(true);
+                if (window.Config != null) window.Config.PreviewEngine = "web";
+
+                // ---- 卡AE-2. preview-mermaid：web 预览渲染 ```mermaid 为 SVG ----
+                doc.Editor.Text = "```mermaid\ngraph TD\n  A[开始] --> B[结束]\n```\n";
+                bool opened = await window.PreviewCurrentTabAsync().ConfigureAwait(true);
+                var webPane = window.CurrentPreviewPane as PreviewPaneWeb;
+                if (webPane == null || (!webPane.CoreReady && IsWebViewRuntimeMissing(webPane.CoreError)))
+                {
+                    Say("UI preview-mermaid ok=skip");
+                    Say("UI preview-mermaid-error ok=skip");
+                    ok += 2;
+                }
+                else
+                {
+                    int svgCount = await EvalIntAsync(webPane,
+                        "document.querySelectorAll('#qn-content .mermaid svg').length").ConfigureAwait(true);
+                    int processedCount = await EvalIntAsync(webPane,
+                        "document.querySelectorAll('#qn-content .mermaid[data-processed]').length").ConfigureAwait(true);
+                    int busy = await EvalIntAsync(webPane,
+                        "(window.qnMermaidBusy===true)?1:0").ConfigureAwait(true);
+                    bool themeBoundary = true;
+                    int svgAfterTheme = -1;
+                    if (opened && webPane.CoreReady && svgCount >= 1 && processedCount >= 1 && busy == 0)
+                    {
+                        // 切主题走 qnSetTheme：只换 @import，已渲染的 SVG 必须留在 DOM 里不消失
+                        await webPane.ApplyThemeAsync("nord").ConfigureAwait(true);
+                        svgAfterTheme = await EvalIntAsync(webPane,
+                            "document.querySelectorAll('#qn-content .mermaid svg').length").ConfigureAwait(true);
+                        await webPane.ApplyThemeAsync("github").ConfigureAwait(true);
+                        themeBoundary = svgAfterTheme >= 1;
+                    }
+                    bool mermaidOk = opened && webPane.CoreReady && svgCount >= 1 && processedCount >= 1
+                                     && busy == 0 && themeBoundary;
+                    Say("UI preview-mermaid ok=" + Bool(mermaidOk)
+                        + " svg=" + svgCount + " processed=" + processedCount + " busy=" + busy
+                        + " svgAfterTheme=" + svgAfterTheme);
+                    if (!mermaidOk)
+                    {
+                        string diag = await webPane.EvaluateScriptAsync(
+                            "typeof window.mermaid+'|'+typeof window.qnMermaidRun+'|'+"
+                            + "(document.querySelector('#qn-content pre')?document.querySelector('#qn-content pre').className:'<none>')")
+                            .ConfigureAwait(true);
+                        Log.Error("preview-mermaid 实际: opened=" + opened + " coreReady=" + webPane.CoreReady
+                                  + " svg=" + svgCount + " processed=" + processedCount + " busy=" + busy
+                                  + " diag=" + (diag ?? "<null>")
+                                  + " err=" + (webPane.CoreError ?? "<null>"));
+                    }
+                    else
+                    {
+                        ok++;
+                    }
+
+                    // ---- 卡AE-3. preview-mermaid-error：非法 mermaid 不崩，保留可读错误/代码 ----
+                    doc.Editor.Text = "```mermaid\nthis is not a valid mermaid diagram !!!\n```\n";
+                    bool renderedErr = await window.RefreshPreviewAsync().ConfigureAwait(true);
+                    int errCount = await EvalIntAsync(webPane,
+                        "document.querySelectorAll('#qn-content .mermaid-error').length").ConfigureAwait(true);
+                    int codeKept = await EvalIntAsync(webPane,
+                        "document.querySelectorAll('#qn-content pre.mermaid-error').length")
+                        .ConfigureAwait(true);
+                    int textLen = await EvalIntAsync(webPane,
+                        "var el=document.querySelector('#qn-content pre.mermaid-error');"
+                        + "el?(el.textContent||'').length:0").ConfigureAwait(true);
+                    bool errOk = renderedErr && webPane.CoreReady && errCount >= 1 && codeKept >= 1 && textLen > 0;
+                    Say("UI preview-mermaid-error ok=" + Bool(errOk)
+                        + " err=" + errCount + " code=" + codeKept + " textLen=" + textLen
+                        + " rendered=" + Bool(renderedErr));
+                    if (!errOk)
+                    {
+                        Log.Error("preview-mermaid-error 实际: rendered=" + renderedErr
+                                  + " coreReady=" + webPane.CoreReady + " err=" + errCount
+                                  + " code=" + codeKept + " textLen=" + textLen);
+                    }
+                    else
+                    {
+                        ok++;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Error("卡AE selftest 异常: " + ex);
+            }
+            finally
+            {
+                if (touchedPreview)
+                {
+                    try
+                    {
+                        window.ClosePreviewPane();
+                        await Task.Delay(120).ConfigureAwait(true);
+                        if (window.Config != null && savedEngine != null) window.Config.PreviewEngine = savedEngine;
+                        if (doc != null && doc.Editor != null && savedText != null) doc.Editor.Text = savedText;
+                        // preview-dispose 需要“当前预览面板已打开”的前提，恢复一份当前引擎的面板
+                        await window.PreviewCurrentTabAsync().ConfigureAwait(true);
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Warn("卡AE selftest 收尾失败：" + ex.Message);
+                    }
+                }
+            }
+            return ok;
+        }
+
+        private static async Task<int> EvalIntAsync(PreviewPaneWeb pane, string script)
+        {
+            if (pane == null) return -1;
+            string raw = await pane.EvaluateScriptAsync(script).ConfigureAwait(true);
+            int v;
+            if (int.TryParse((raw ?? string.Empty).Trim().Trim('"'), NumberStyles.Integer,
+                    CultureInfo.InvariantCulture, out v))
+            {
+                return v;
+            }
+            return -1;
         }
 
         /// <summary>
@@ -12009,7 +12200,7 @@ namespace QuickNote.Cs
             // 带 --ui 时按块1 契约：SELFTEST FAIL <通过数>/15
             //   （--batchb=/20，--batche=/25，--batchc=/30，--batchd=/35，--batch-e2=/40，--batch-f2=/45）
             int total = 15;
-            if (ui && HasBatchZFlag()) total = 256;
+            if (ui && HasBatchZFlag()) total = 259;
             else if (ui && HasBatchYFlag()) total = 158;
             else if (ui && HasBatchXFlag()) total = 144;
             else if (ui && HasBatchWFlag()) total = 141;

@@ -1534,6 +1534,48 @@ namespace QuickNote.Cs
             return await OpenPreviewPaneAsync().ConfigureAwait(true);
         }
 
+        /// <summary>
+        /// 卡AE：打印当前标签为 A4 —— 取编辑器当前文本（含未保存修改，不读盘）→
+        /// 自包含 HTML → Edge --app + 自动 window.print()。不依赖预览面板是否打开。
+        /// </summary>
+        public bool PrintCurrentTab()
+        {
+            try
+            {
+                TabDocument doc = EditorPane == null || EditorPane.Manager == null
+                    ? null : EditorPane.Manager.CurrentDocument;
+                if (doc == null)
+                {
+                    SetStatus("打印：没有打开的文档");
+                    Log.Info("打印：无当前文档，跳过");
+                    return false;
+                }
+
+                string markdown = doc.Editor == null ? string.Empty : (doc.Editor.Text ?? string.Empty);
+                string title = string.IsNullOrWhiteSpace(doc.BaseHeader) ? "QuickNote" : doc.BaseHeader;
+                string noteDir = ResolveNoteDir(doc);
+                string dataDir = _config == null ? null : _config.DataDir;
+                PrintExportService.PrintResult r =
+                    PrintExportService.ExportAndOpen(markdown, title, noteDir, dataDir);
+
+                if (!string.IsNullOrEmpty(r.Error))
+                {
+                    SetStatus("打印失败：" + r.Error);
+                    return false;
+                }
+                SetStatus(r.EdgeLaunched
+                    ? "打印页已生成，已交给 Edge 打开（自动弹打印）"
+                    : "打印页已生成，已用默认程序打开");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Log.Error("打印：异常：" + ex);
+                SetStatus("打印失败：" + ex.Message);
+                return false;
+            }
+        }
+
         /// <summary>面板开着时重新渲染当前标签（切标签 / 保存后调用）。</summary>
         public Task<bool> RefreshPreviewAsync()
         {
@@ -3203,6 +3245,8 @@ namespace QuickNote.Cs
         private void OnExitClick(object sender, RoutedEventArgs e) { _commands.Exit(); }
 
         private void OnPreviewClick(object sender, RoutedEventArgs e) { PreviewCurrentTab(); }
+
+        private void OnPrintClick(object sender, RoutedEventArgs e) { PrintCurrentTab(); }
 
         /// <summary>
         /// 卡AA：工具栏「日记」。取今天 → 确保 <c>&lt;journal_dir&gt;/&lt;YYYY-MM-DD&gt;.md</c> 存在

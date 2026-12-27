@@ -34,3 +34,11 @@ card0-skeleton/src/QuickNote.Cs/_cb_out
 **/bindings.json
 prompt*.txt
 card0-skeleton/_release/out/**
+
+# 例外：Mermaid 10 运行时是随包静态资源（打印 HTML / Web 预览依赖，MIT，3,337,857 B，非用户数据）
+# data/ 其余内容仍一律不入仓；只放行 cs 源码树里这一份（来自零构建需要它）
+!cs/card0-skeleton/src/QuickNote.Cs/data/
+cs/card0-skeleton/src/QuickNote.Cs/data/*
+!cs/card0-skeleton/src/QuickNote.Cs/data/preview-runtime/
+cs/card0-skeleton/src/QuickNote.Cs/data/preview-runtime/*
+!cs/card0-skeleton/src/QuickNote.Cs/data/preview-runtime/mermaid.min.js

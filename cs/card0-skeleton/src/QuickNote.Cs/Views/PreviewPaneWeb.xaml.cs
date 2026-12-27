@@ -280,12 +280,58 @@ namespace QuickNote.Cs.Views
             catch { }
         }
 
-        private async Task ExecuteRenderAsync(string bodyHtml)        {
+        private async Task ExecuteRenderAsync(string bodyHtml)
+        {
             if (_browser == null) return;
             string baseHref = string.IsNullOrWhiteSpace(_noteDir) ? string.Empty : "https://" + NoteHost + "/";
             await _browser.ExecuteScriptAsync(
                 "window.qnRender(" + JsString(bodyHtml ?? string.Empty) + "," + JsString(baseHref) + ")")
                 .ConfigureAwait(true);
+            // 卡AE：Mermaid 在 qnRender 里异步渲染（window.qnMermaidBusy）—— 等它完成再返回，
+            // 保证调用方（selftest / 后续查询）拿到的是已渲染的 DOM。无图时一次查询即返回。
+            await WaitMermaidIdleAsync(15000).ConfigureAwait(true);
+        }
+
+        /// <summary>等 window.qnMermaidBusy 从 true 变 false（无图/脚本缺失时立即返回）。</summary>
+        private async Task<bool> WaitMermaidIdleAsync(int timeoutMs)
+        {
+            if (_browser == null || _browser.CoreWebView2 == null) return false;
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            while (sw.ElapsedMilliseconds < timeoutMs)
+            {
+                string raw;
+                try
+                {
+                    raw = await _browser.ExecuteScriptAsync("window.qnMermaidBusy===true")
+                        .ConfigureAwait(true);
+                }
+                catch
+                {
+                    return false;
+                }
+                if (!string.Equals((raw ?? string.Empty).Trim(), "true", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+                await Task.Delay(50).ConfigureAwait(true);
+            }
+            Log.Warn("预览（web）：等待 Mermaid 渲染超时 " + timeoutMs + "ms");
+            return false;
+        }
+
+        /// <summary>selftest 用：在当前预览页面执行一段脚本并拿回 JSON/字符串结果。</summary>
+        public async Task<string> EvaluateScriptAsync(string script)
+        {
+            if (_disposed || _browser == null || _browser.CoreWebView2 == null) return null;
+            try
+            {
+                return await _browser.ExecuteScriptAsync(script ?? string.Empty).ConfigureAwait(true);
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("预览（web）：脚本执行失败：" + ex.Message);
+                return null;
+            }
         }
 
         // ------------------------------------------------------------------ 内核
@@ -349,6 +395,10 @@ namespace QuickNote.Cs.Views
                 catch { }
 
                 ApplyThemeHost();
+                // 卡AE：NavigateToString 页面是 about:blank 源，壳里 <script src=https://qnpreview.local/...>
+                // 实测加载不到（window.mermaid undefined）。退路用 WebView2 的文档创建期注入，
+                // 把本地 data\preview-runtime\mermaid.min.js 以脚本注入 —— 不走 CDN、不依赖页面源。
+                await InjectMermaidRuntimeAsync().ConfigureAwait(true);
                 return true;
             }
             catch (Exception ex)
@@ -356,6 +406,39 @@ namespace QuickNote.Cs.Views
                 _coreError = ex.Message;
                 Log.Error("预览（web）：EnsureCoreWebView2Async 失败：" + ex);
                 return false;
+            }
+        }
+
+        private bool _mermaidInjected;
+
+        /// <summary>
+        /// 把本地 Mermaid 运行时注入到 WebView2 的每个新文档（文档创建期执行）。
+        /// 失败只记日志：壳里的共用脚本会退化成原始代码块（mermaid-fallback），不白屏。
+        /// </summary>
+        private async Task InjectMermaidRuntimeAsync()
+        {
+            if (_mermaidInjected || _browser == null || _browser.CoreWebView2 == null) return;
+            try
+            {
+                string root = string.IsNullOrWhiteSpace(DataDir)
+                    ? Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "data")
+                    : DataDir;
+                string path = Path.Combine(root, MarkdownRenderer.RuntimeDirName,
+                    Path.GetFileName(MarkdownRenderer.MermaidRuntimeRelPath));
+                if (!File.Exists(path))
+                {
+                    Log.Warn("预览（web）：找不到 Mermaid 运行时 " + path + "（图退化为代码块）");
+                    return;
+                }
+                string source = File.ReadAllText(path, Encoding.UTF8);
+                await _browser.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(source)
+                    .ConfigureAwait(true);
+                _mermaidInjected = true;
+                Log.Info("预览（web）：已注入 Mermaid 运行时（" + source.Length + " 字符）");
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("预览（web）：注入 Mermaid 运行时失败：" + ex.Message);
             }
         }
 

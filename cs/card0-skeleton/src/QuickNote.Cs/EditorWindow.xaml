@@ -114,6 +114,7 @@
             <MenuItem x:Name="FileMenu" Header="文件(_F)">
                 <MenuItem x:Name="OpenFileItem" Header="打开文件..."
                           InputGestureText="Ctrl+O" Click="OnOpenFileClick" />
+                <MenuItem x:Name="PrintItem" Header="打印 A4…" Click="OnPrintClick" />
                 <Separator />
                 <MenuItem x:Name="SettingsItem" Header="设置..." Click="OnSettingsClick" />
                 <Separator />

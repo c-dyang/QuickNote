@@ -37,6 +37,73 @@ namespace QuickNote.Cs.Services
         /// <summary>默认主题（两个目录都找不到时的兜底文件）。</summary>
         public const string DefaultTheme = "github";
 
+        /// <summary>预览虚拟主机名（web 预览壳与 Mermaid 运行时都从这里加载）。</summary>
+        public const string PreviewHost = "qnpreview.local";
+
+        /// <summary>Mermaid 运行时在 data 目录下的相对路径（随包发布，禁 CDN）。</summary>
+        public const string RuntimeDirName = "preview-runtime";
+        public const string MermaidRuntimeRelPath = RuntimeDirName + "/mermaid.min.js";
+
+        /// <summary>Mermaid 运行时在 WebView2 虚拟主机上的 URL。</summary>
+        public static string MermaidRuntimeUrl
+        {
+            get { return "https://" + PreviewHost + "/" + MermaidRuntimeRelPath; }
+        }
+
+        /// <summary>
+        /// web 预览与打印 HTML 共用的 Mermaid 处理脚本。
+        /// 只处理 <c>#qn-content pre &gt; code.language-mermaid</c> 与 Markdig 1.6 的
+        /// <c>#qn-content pre.mermaid</c>：渲染成功换成 <c>div.mermaid[data-processed=true]</c>
+        /// 并保留 data-src；失败保留原代码块并加 <c>mermaid-error</c>，不抛未捕获异常。
+        /// 脚本没加载时退化成原始代码块（mermaid-fallback）。window.qnMermaidBusy 供 C# 侧轮询。
+        /// </summary>
+        public const string MermaidClientScript =
+              "window.qnMermaidBusy=false;"
+            + "window.qnMermaidPromise=null;"
+            + "window.qnMermaidRun=function(){"
+            + "if(window.qnMermaidPromise){return window.qnMermaidPromise.then(function(){return window.qnMermaidRun();},function(){return window.qnMermaidRun();});}"
+            + "var nodes=Array.prototype.slice.call(document.querySelectorAll('#qn-content pre > code.language-mermaid, #qn-content pre.mermaid'));"
+            + "if(!nodes.length){window.qnMermaidBusy=false;return Promise.resolve();}"
+            + "window.qnMermaidBusy=true;"
+            + "var seq=0;"
+            + "var p=(async function(){"
+            + "try{"
+            + "if(window.mermaid){try{mermaid.initialize({startOnLoad:false,theme:'default',securityLevel:'loose'});}catch(e){}}"
+            + "for(var i=0;i<nodes.length;i++){"
+            + "var el=nodes[i];"
+            + "var isCode=(el.tagName==='CODE');"
+            + "var pre=isCode?el.parentNode:el;"
+            + "if(!pre){continue;}"
+            + "var raw=el.getAttribute('data-src');"
+            + "if(raw===null){raw=el.textContent||'';el.setAttribute('data-src',raw);}"
+            + "if(!window.mermaid){pre.className=(pre.className?pre.className+' ':'')+'mermaid-fallback';continue;}"
+            + "try{"
+            + "var id='qn-mermaid-'+(++seq)+'-'+Date.now();"
+            + "var res=await window.mermaid.render(id,raw);"
+            + "var wrap=document.createElement('div');"
+            + "wrap.className='mermaid';"
+            + "wrap.setAttribute('data-processed','true');"
+            + "wrap.setAttribute('data-src',raw);"
+            + "wrap.innerHTML=(res&&res.svg)?res.svg:'';"
+            + "if(res&&res.bindFunctions){try{res.bindFunctions(wrap);}catch(e){}}"
+            + "if(pre.parentNode){pre.parentNode.replaceChild(wrap,pre);}"
+            + "}catch(err){"
+            + "var msg=(err&&err.message)?err.message:String(err);"
+            + "pre.className=(pre.className?pre.className+' ':'')+'mermaid-error';"
+            + "try{if(isCode){el.textContent=raw;}else{pre.textContent=raw;}}catch(e){}"
+            + "var diag=document.createElement('div');"
+            + "diag.className='mermaid-error-msg';"
+            + "diag.textContent='Mermaid 渲染失败：'+msg;"
+            + "if(pre.parentNode){pre.parentNode.insertBefore(diag,pre);}"
+            + "}"
+            + "}"
+            + "}finally{window.qnMermaidBusy=false;window.qnMermaidPromise=null;}"
+            + "})();"
+            + "window.qnMermaidPromise=p;"
+            + "p.then(function(){},function(){});"
+            + "return p;"
+            + "};";
+
         /// <summary>Markdown → 正文 HTML 片段（不带 html/head/body 外壳）。</summary>
         public static string RenderBody(string markdown)
         {
@@ -140,12 +207,15 @@ namespace QuickNote.Cs.Services
                  + "a{color:var(--qn-accent,#4F6DF5)}"
                  + "</style></head><body>"
                  + "<div id=\"qn-content\"></div>"
+                 + "<script src=\"" + MermaidRuntimeUrl + "\"></script>"
+                 + "<script>" + MermaidClientScript + "</script>"
                  + "<script>"
                  + "window.qnScrollTop=function(){return window.scrollY||document.documentElement.scrollTop||0;};"
                  + "window.qnRender=function(h,b){var y=window.qnScrollTop();"
                  + "document.getElementById('qn-content').innerHTML=h||'';"
                  + "if(b){var e=document.querySelector('base');"
                  + "if(!e){e=document.createElement('base');document.head.appendChild(e);}e.href=b;}"
+                 + "if(window.qnMermaidRun){try{window.qnMermaidRun();}catch(e){}}"
                  + "window.scrollTo(0,y);};"
                  + "window.qnSetTheme=function(u){var y=window.qnScrollTop();"
                  + "document.getElementById('qn-theme').textContent='@import url(\"'+u+'\");';"
