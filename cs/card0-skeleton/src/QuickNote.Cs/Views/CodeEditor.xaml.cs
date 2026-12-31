@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
@@ -213,6 +213,9 @@ namespace QuickNote.Cs.Views
         /// <summary>光标行列变化（1 基，供状态栏）。</summary>
         public event Action<int, int> CaretChanged;
 
+        /// <summary>卡AF：编辑区文本变化（含加载/外部写回），供宿主驱动实时预览。</summary>
+        public event Action<CodeEditor> TextEdited;
+
         /// <summary>需要提示用户时的回调（如"计算失败：除零"），由宿主接到状态栏。</summary>
         public Action<string> StatusRequested { get; set; }
 
@@ -360,6 +363,14 @@ namespace QuickNote.Cs.Views
         {
             // 卡L D14-08：预览要在「已脏」的后续键入里也刷新，所以放在脏判断之前
             UpdateCalcPreview();
+
+            // 卡AF：文本变化通知宿主（实时预览防抖在宿主侧，CodeEditor 不持有渲染逻辑）
+            var edited = TextEdited;
+            if (edited != null)
+            {
+                try { edited(this); }
+                catch (Exception ex) { Log.Warn("CodeEditor：TextEdited 处理失败：" + ex.Message); }
+            }
 
             if (_suppressDirty) return;
             if (IsDirty) return;

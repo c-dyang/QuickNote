@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -417,7 +417,7 @@ namespace QuickNote.Cs
             if (batchW) total = 141;    // 130 + BATCH_W 的 11 条卡L 断言（剩余行为缺口）
             if (batchX) total = 144;    // 141 + BATCH_X 的 3 条卡R0 断言（版本锚 / 更新比较 / getsel 解析）
             if (batchY) total = 158;    // 144 + BATCH_Y 的 14 条（保留 8 条 + 卡AA 日记 6 条；另 11 条写侧断言随写侧退役）
-            if (batchZ) total = 259;    // 255（2026-11-30 基线）+ 2026-12-02 节假日表 1 条 + 卡AE 打印/Mermaid 3 条
+            if (batchZ) total = 264;    // 255（2026-11-30 基线）+ 2026-12-02 节假日表 1 条 + 卡AE 打印/Mermaid 3 条
 
             try
             {
@@ -772,6 +772,14 @@ namespace QuickNote.Cs
                     int cardVwOk = await RunCardVWStepsAsync(window).ConfigureAwait(true);
                     passed += cardVwOk;
                     if (cardVwOk != 7) return FailUi(passed, total);
+                }
+
+                // ---- 卡AF：QuickNote Web 预览实时化（防抖 / Mermaid 缓存 / 滚动保持，5 条）----
+                if (batchZ)
+                {
+                    int cardAfOk = await RunCardAFStepsAsync(window).ConfigureAwait(true);
+                    passed += cardAfOk;
+                    if (cardAfOk != 5) return FailUi(passed, total);
                 }
 
                 // ---- 卡 qn-panel：面板自锁 / 日记打不开（5 条，2026-11-30）----
@@ -7340,6 +7348,280 @@ namespace QuickNote.Cs
         /// 全部用临时配置 / 临时目录 + fake 日历服务，不碰真实 data\quicknote_config.json。
         /// 返回值 = 通过段数（0..57；卡VW 之后 33，卡Y 再 +6，卡Z 再 +13，卡AB 再 +5）。
         /// </summary>
+        /// <summary>
+        /// 卡AF：QuickNote Web 预览实时化（防抖刷新 + Mermaid 缓存 + 滚动保持）。
+        /// 五段：preview-live-typing / preview-live-debounce / preview-live-closed /
+        ///       preview-mermaid-cache / preview-live-scroll。
+        /// 全部走web 预览路径；不依赖真实时钟 sleep（用 FlushLivePreviewAsync 显式驱动）。
+        /// </summary>
+        private static async Task<int> RunCardAFStepsAsync(EditorWindow window)
+        {
+            int ok = 0;
+            string savedEngine = null;
+            TabDocument doc = null;
+            string savedText = null;
+            bool touched = false;
+
+            try
+            {
+                savedEngine = window.Config == null ? null : window.Config.PreviewEngine;
+                doc = window.EditorPane == null || window.EditorPane.Manager == null
+                    ? null : window.EditorPane.Manager.CurrentDocument;
+                if (doc == null || doc.Editor == null)
+                {
+                    Log.Error("卡AF：当前没有可用的编辑器文档");
+                    return ok;
+                }
+                savedText = doc.Editor.Text;
+                touched = true;
+
+                window.ClosePreviewPane();
+                await Task.Delay(120).ConfigureAwait(true);
+                if (window.Config != null) window.Config.PreviewEngine = "web";
+
+                doc.Editor.Text = "# 实时预览基线\n\n初始内容。\n";
+                bool opened = await window.PreviewCurrentTabAsync().ConfigureAwait(true);
+                var pane = window.CurrentPreviewPane as PreviewPaneWeb;
+                if (pane == null || (!pane.CoreReady && IsWebViewRuntimeMissing(pane.CoreError)))
+                {
+                    Say("UI preview-live-typing ok=skip");
+                    Say("UI preview-live-debounce ok=skip");
+                    Say("UI preview-live-closed ok=skip");
+                    Say("UI preview-mermaid-cache ok=skip");
+                    Say("UI preview-live-scroll ok=skip");
+                    ok += 5;
+                    Log.Warn("卡AF：WebView2 Runtime 不可用，预览实时化 5 条 SKIP："
+                             + (pane == null ? "面板不是 PreviewPaneWeb" : (pane.CoreError ?? "<null>")));
+                    return ok;
+                }
+                if (!opened || !pane.CoreReady)
+                {
+                    string why = "opened=" + opened + " coreReady=" + pane.CoreReady
+                                 + " err=" + (pane.CoreError ?? "<null>");
+                    Say("UI preview-live-typing ok=false " + why);
+                    Say("UI preview-live-debounce ok=false " + why);
+                    Say("UI preview-live-closed ok=false " + why);
+                    Say("UI preview-mermaid-cache ok=false " + why);
+                    Say("UI preview-live-scroll ok=false " + why);
+                    Log.Error("卡AF：Web 预览未就绪：" + why);
+                    return ok;
+                }
+
+                // ---- AF-1. preview-live-typing：改文本（不保存）→ Flush → 预览含新文本 ----
+                {
+                    const string token = "LIVE_TYPING_AF_TOKEN";
+                    int before = window.LivePreviewRenderCount;
+                    doc.Editor.Inner.Document.Insert(doc.Editor.Inner.Document.TextLength, "\n\n" + token + "\n");
+                    bool flushed = await window.FlushLivePreviewAsync().ConfigureAwait(true);
+                    string html = pane.LastRenderedHtml ?? string.Empty;
+                    int domHit = await EvalIntAsync(pane,
+                        "(document.getElementById('qn-content')&&"
+                        + "document.getElementById('qn-content').textContent.indexOf('" + token + "')>=0)?1:0")
+                        .ConfigureAwait(true);
+                    int renders = window.LivePreviewRenderCount - before;
+                    bool typingOk = flushed && renders > 0
+                                    && html.IndexOf(token, StringComparison.Ordinal) >= 0
+                                    && domHit == 1;
+                    Say("UI preview-live-typing ok=" + Bool(typingOk)
+                        + " flush=" + Bool(flushed) + " html=" + Bool(html.IndexOf(token, StringComparison.Ordinal) >= 0)
+                        + " dom=" + domHit + " renders=" + renders);
+                    if (!typingOk)
+                    {
+                        Log.Error("preview-live-typing 实际: flushed=" + flushed + " renders=" + renders
+                                  + " htmlHit=" + (html.IndexOf(token, StringComparison.Ordinal) >= 0)
+                                  + " domHit=" + domHit);
+                    }
+                    else
+                    {
+                        ok++;
+                    }
+                }
+
+                // ---- AF-2. preview-live-debounce：快速 8 次改文本 → 渲染次数 < 8，最终 = 最后一次 ----
+                {
+                    const int n = 8;
+                    int before = window.LivePreviewRenderCount;
+                    for (int i = 1; i <= n; i++)
+                    {
+                        doc.Editor.Inner.Document.Text =
+                            "# 防抖测试\n\n最终帧 " + i + " DEBOUNCE_LAST_" + i + "\n";
+                    }
+                    bool flushed = await window.FlushLivePreviewAsync().ConfigureAwait(true);
+                    int delta = window.LivePreviewRenderCount - before;
+                    string html = pane.LastRenderedHtml ?? string.Empty;
+                    bool lastOk = html.IndexOf("DEBOUNCE_LAST_" + n, StringComparison.Ordinal) >= 0;
+                    bool prevGone = html.IndexOf("DEBOUNCE_LAST_" + (n - 1), StringComparison.Ordinal) < 0;
+                    bool debounceOk = flushed && delta >= 1 && delta < n && lastOk && prevGone;
+                    Say("UI preview-live-debounce ok=" + Bool(debounceOk)
+                        + " edits=" + n + " renders=" + delta
+                        + " last=" + Bool(lastOk) + " prevGone=" + Bool(prevGone));
+                    if (!debounceOk)
+                    {
+                        Log.Error("preview-live-debounce 实际: flushed=" + flushed + " delta=" + delta
+                                  + " lastOk=" + lastOk + " prevGone=" + prevGone);
+                    }
+                    else
+                    {
+                        ok++;
+                    }
+                }
+
+                // ---- AF-3. preview-live-scroll：设置 scrollTop → 改文本（含新 Mermaid 异步）→ 位置保持 ----
+                {
+                    var sb = new StringBuilder();
+                    sb.Append("# 滚动测试\n\n");
+                    for (int i = 0; i < 160; i++)
+                    {
+                        sb.Append("段落 ").Append(i).Append("：实时刷新不能把滚动位置打回 0，也不能二次跳动。\n\n");
+                    }
+                    doc.Editor.Inner.Document.Text = sb.ToString();
+                    bool baseFlushed = await window.FlushLivePreviewAsync().ConfigureAwait(true);
+
+                    await pane.ScrollToAsync(320).ConfigureAwait(true);
+                    double scrollBefore = await EvalDoubleAsync(pane, "window.qnScrollTop()").ConfigureAwait(true);
+
+                    const string token = "SCROLL_KEEP_AF_TOKEN";
+                    doc.Editor.Inner.Document.Insert(doc.Editor.Inner.Document.TextLength,
+                        "\n\n" + token + "\n\n```mermaid\ngraph TD\n  A[滚动] --> B[保持]\n```\n");
+                    bool editFlushed = await window.FlushLivePreviewAsync().ConfigureAwait(true);
+                    double scrollAfter = await EvalDoubleAsync(pane, "window.qnScrollTop()").ConfigureAwait(true);
+                    string html = pane.LastRenderedHtml ?? string.Empty;
+                    bool scrollOk = baseFlushed && editFlushed
+                                    && scrollBefore > 50
+                                    && Math.Abs(scrollAfter - scrollBefore) <= 2.0
+                                    && html.IndexOf(token, StringComparison.Ordinal) >= 0;
+                    Say("UI preview-live-scroll ok=" + Bool(scrollOk)
+                        + " before=" + scrollBefore.ToString("0.#", CultureInfo.InvariantCulture)
+                        + " after=" + scrollAfter.ToString("0.#", CultureInfo.InvariantCulture)
+                        + " flushed=" + Bool(baseFlushed && editFlushed)
+                        + " html=" + Bool(html.IndexOf(token, StringComparison.Ordinal) >= 0));
+                    if (!scrollOk)
+                    {
+                        Log.Error("preview-live-scroll 实际: before=" + scrollBefore + " after=" + scrollAfter
+                                  + " baseFlushed=" + baseFlushed + " editFlushed=" + editFlushed
+                                  + " htmlHit=" + (html.IndexOf(token, StringComparison.Ordinal) >= 0));
+                    }
+                    else
+                    {
+                        ok++;
+                    }
+                }
+
+                // ---- AF-4. preview-live-closed：预览关着时改文本，渲染计数不增、定时器不残留 ----
+                {
+                    doc.Editor.Inner.Document.Insert(doc.Editor.Inner.Document.TextLength, "\nCLOSED_PRE_AF\n");
+                    window.ClosePreviewPane();
+                    bool timerStopped = !window.LivePreviewTimerActive;
+                    int before = window.LivePreviewRenderCount;
+                    doc.Editor.Inner.Document.Insert(doc.Editor.Inner.Document.TextLength, "\nCLOSED_EDIT_AF\n");
+                    bool flushed = await window.FlushLivePreviewAsync().ConfigureAwait(true);
+                    int delta = window.LivePreviewRenderCount - before;
+                    bool closedOk = timerStopped && !flushed && delta == 0 && !window.LivePreviewTimerActive;
+                    Say("UI preview-live-closed ok=" + Bool(closedOk)
+                        + " timerStopped=" + Bool(timerStopped) + " flushed=" + Bool(flushed)
+                        + " renderDelta=" + delta);
+                    if (!closedOk)
+                    {
+                        Log.Error("preview-live-closed 实际: timerStopped=" + timerStopped
+                                  + " flushed=" + flushed + " delta=" + delta
+                                  + " timerActive=" + window.LivePreviewTimerActive);
+                    }
+                    else
+                    {
+                        ok++;
+                    }
+                }
+
+                // ---- AF-5. preview-mermaid-cache：同内容 Mermaid 连渲两次，第二次命中缓存 ----
+                {
+                    doc.Editor.Text = "# 缓存基线\n\n纯文本。\n";
+                    bool reopened = await window.PreviewCurrentTabAsync().ConfigureAwait(true);
+                    var webPane = window.CurrentPreviewPane as PreviewPaneWeb;
+                    if (webPane == null || !webPane.CoreReady)
+                    {
+                        Say("UI preview-mermaid-cache ok=false reopened=" + Bool(reopened));
+                        Log.Error("preview-mermaid-cache 实际: 重新打开 web 预览失败 reopened=" + reopened);
+                    }
+                    else
+                    {
+                        await webPane.EvaluateScriptAsync(
+                            "window.qnMermaidStats={rendered:0,cached:0};window.qnMermaidCache={};window.qnMermaidCacheOrder=[];1")
+                            .ConfigureAwait(true);
+                        doc.Editor.Inner.Document.Text =
+                            "```mermaid\ngraph TD\n  C[缓存] --> D[命中]\n```\n";
+                        bool first = await window.FlushLivePreviewAsync().ConfigureAwait(true);
+                        int rendered1 = await EvalIntAsync(webPane, "window.qnMermaidStats.rendered").ConfigureAwait(true);
+                        int cached1 = await EvalIntAsync(webPane, "window.qnMermaidStats.cached").ConfigureAwait(true);
+                        int svg1 = await EvalIntAsync(webPane,
+                            "document.querySelectorAll('#qn-content .mermaid svg').length").ConfigureAwait(true);
+
+                        bool second = await window.RefreshPreviewAsync().ConfigureAwait(true);
+                        int rendered2 = await EvalIntAsync(webPane, "window.qnMermaidStats.rendered").ConfigureAwait(true);
+                        int cached2 = await EvalIntAsync(webPane, "window.qnMermaidStats.cached").ConfigureAwait(true);
+                        int svg2 = await EvalIntAsync(webPane,
+                            "document.querySelectorAll('#qn-content .mermaid svg').length").ConfigureAwait(true);
+                        int busy = await EvalIntAsync(webPane, "(window.qnMermaidBusy===true)?1:0").ConfigureAwait(true);
+
+                        bool cacheOk = reopened && first && second
+                                       && rendered1 == 1 && cached1 == 0
+                                       && rendered2 == 1 && cached2 >= 1
+                                       && svg1 >= 1 && svg2 >= 1 && busy == 0;
+                        Say("UI preview-mermaid-cache ok=" + Bool(cacheOk)
+                            + " rendered=" + rendered1 + "->" + rendered2
+                            + " cached=" + cached1 + "->" + cached2
+                            + " svg=" + svg1 + "->" + svg2 + " busy=" + busy);
+                        if (!cacheOk)
+                        {
+                            Log.Error("preview-mermaid-cache 实际: reopened=" + reopened
+                                      + " first=" + first + " second=" + second
+                                      + " rendered=" + rendered1 + "->" + rendered2
+                                      + " cached=" + cached1 + "->" + cached2
+                                      + " svg=" + svg1 + "->" + svg2 + " busy=" + busy);
+                        }
+                        else
+                        {
+                            ok++;
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Error("卡AF selftest 异常: " + ex);
+                // 注意：调用方按返回值校验 ==5，异常时返回已通过数会让整轮 FailUi
+            }
+            finally
+            {
+                if (touched)
+                {
+                    try
+                    {
+                        window.ClosePreviewPane();
+                        if (window.Config != null && savedEngine != null) window.Config.PreviewEngine = savedEngine;
+                        if (doc != null && doc.Editor != null && savedText != null) doc.Editor.Text = savedText;
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Warn("卡AF selftest 收尾失败：" + ex.Message);
+                    }
+                }
+            }
+            return ok;
+        }
+
+        private static async Task<double> EvalDoubleAsync(PreviewPaneWeb pane, string script)
+        {
+            if (pane == null) return -1;
+            string raw = await pane.EvaluateScriptAsync(script).ConfigureAwait(true);
+            double v;
+            if (double.TryParse((raw ?? string.Empty).Trim().Trim('"'), NumberStyles.Float,
+                    CultureInfo.InvariantCulture, out v))
+            {
+                return v;
+            }
+            return -1;
+        }
+
         private static async Task<int> RunBatchZStepsAsync(EditorWindow window)
         {
             int ok = 0;
@@ -12200,7 +12482,7 @@ namespace QuickNote.Cs
             // 带 --ui 时按块1 契约：SELFTEST FAIL <通过数>/15
             //   （--batchb=/20，--batche=/25，--batchc=/30，--batchd=/35，--batch-e2=/40，--batch-f2=/45）
             int total = 15;
-            if (ui && HasBatchZFlag()) total = 259;
+            if (ui && HasBatchZFlag()) total = 264;
             else if (ui && HasBatchYFlag()) total = 158;
             else if (ui && HasBatchXFlag()) total = 144;
             else if (ui && HasBatchWFlag()) total = 141;

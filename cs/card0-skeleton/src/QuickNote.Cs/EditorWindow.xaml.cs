@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.IO;
@@ -69,6 +69,18 @@ namespace QuickNote.Cs
         private double _previewWidth = DefaultPreviewWidth;
         private bool _previewWidthFromUser;
         private bool _previewOpen;
+
+        // 卡AF：实时预览（仅 web 路径）—— 150ms 防抖 + 单飞串行 + generation 作废旧渲染。
+        private const int LivePreviewDebounceMs = 150;
+        private System.Windows.Threading.DispatcherTimer _livePreviewTimer;
+        private CodeEditor _livePreviewEditor;
+        private bool _livePreviewDirty;
+        private bool _livePreviewRendering;
+        private Task _livePreviewLoopTask;
+        private int _previewRenderCount;
+        private int _livePreviewRenderCount;
+        private int _previewRequestGeneration;
+        private readonly SemaphoreSlim _previewRenderGate = new SemaphoreSlim(1, 1);
 
         private double _treeWidth = DefaultTreeWidth;
         private double _editorFontSize = 14;
@@ -1627,6 +1639,10 @@ namespace QuickNote.Cs
                 await Dispatcher.InvokeAsync(delegate { },
                     System.Windows.Threading.DispatcherPriority.Loaded).Task.ConfigureAwait(true);
 
+                TabDocument current = EditorPane == null || EditorPane.Manager == null
+                    ? null : EditorPane.Manager.CurrentDocument;
+                AttachLivePreviewEditor(current == null ? null : current.Editor);
+
                 return await RenderPreviewAsync().ConfigureAwait(true);
             }
             catch (Exception ex)
@@ -1637,32 +1653,210 @@ namespace QuickNote.Cs
             }
         }
 
+        /// <summary>卡AF：实时预览防抖固定 150ms（不新增配置键）。</summary>
+        public const int LivePreviewDebounceMilliseconds = LivePreviewDebounceMs;
+
+        /// <summary>累计走过的渲染次数（selftest 断言用）。</summary>
+        public int PreviewRenderCount { get { return _previewRenderCount; } }
+
+        /// <summary>其中由实时预览驱动（含显式 Flush）的渲染次数（selftest 断言用）。</summary>
+        public int LivePreviewRenderCount { get { return _livePreviewRenderCount; } }
+
+        /// <summary>防抖定时器是否在跑（selftest 断言预览关闭后不残留定时器）。</summary>
+        public bool LivePreviewTimerActive
+        {
+            get { return _livePreviewTimer != null && _livePreviewTimer.IsEnabled; }
+        }
+
         private async Task<bool> RenderPreviewAsync()
         {
             if (!_previewOpen || _previewPane == null) return false;
 
-            TabDocument doc = EditorPane.Manager.CurrentDocument;
-            string name = doc == null ? "草稿" : doc.BaseHeader;
-            string markdown = doc == null || doc.Editor == null ? string.Empty : doc.Editor.Text;
-            string noteDir = ResolveNoteDir(doc);
-            // 2026-11-28（③-2）：把文档绝对路径也传给预览 —— 走查看器渲染时直接喂真实文件，
-            // 图片相对路径能正常解析、也不需要临时副本。
-            string docPath = ResolveDocPath(doc);
+            // 卡AF：显式刷新（打开/切标签/保存）立即渲染，并取消尚未到期的实时防抖。
+            if (_previewPane is PreviewPaneWeb)
+            {
+                CancelLivePreviewTimer();
+                _livePreviewDirty = false;
+            }
 
-            Log.Info("EditorWindow：预览 " + name + "（基准目录=" + (noteDir ?? "<无>")
-                     + " 文件=" + (docPath ?? "<无>") + "）");
+            return await RenderPreviewInternalAsync(false).ConfigureAwait(true);
+        }
 
+        private async Task<bool> RenderPreviewInternalAsync(bool live)
+        {
+            if (!_previewOpen || _previewPane == null) return false;
+
+            // generation：较新的请求会让排队的旧请求直接作废；同时用单飞闸串行化，
+            // 确保旧渲染不会晚于新渲染返回并覆盖新画面。
+            int requestGen = ++_previewRequestGeneration;
+            await _previewRenderGate.WaitAsync().ConfigureAwait(true);
             try
             {
-                _previewPane.Title = "预览 - " + name;
-                bool ok = await _previewPane.RenderAsync(markdown, noteDir, docPath).ConfigureAwait(true);
-                SetStatus(ok ? "预览：" + name : "预览失败：" + name);
-                return ok;
+                if (requestGen != _previewRequestGeneration) return true;
+                if (!_previewOpen || _previewPane == null) return false;
+
+                IPreviewPane pane = _previewPane;
+                TabDocument doc = EditorPane.Manager.CurrentDocument;
+                string name = doc == null ? "草稿" : doc.BaseHeader;
+                string markdown = doc == null || doc.Editor == null ? string.Empty : doc.Editor.Text;
+                string noteDir = ResolveNoteDir(doc);
+                // 2026-11-28（③-2）：把文档绝对路径也传给预览 —— 走查看器渲染时直接喂真实文件，
+                // 图片相对路径能正常解析、也不需要临时副本。
+                string docPath = ResolveDocPath(doc);
+
+                Log.Info("EditorWindow：预览 " + name + "（基准目录=" + (noteDir ?? "<无>")
+                         + " 文件=" + (docPath ?? "<无>") + "）");
+
+                try
+                {
+                    pane.Title = "预览 - " + name;
+                    _previewRenderCount++;
+                    if (live) _livePreviewRenderCount++;
+                    bool ok = await pane.RenderAsync(markdown, noteDir, docPath).ConfigureAwait(true);
+                    if (!_previewOpen || !ReferenceEquals(_previewPane, pane)) return false;
+                    SetStatus(ok ? "预览：" + name : "预览失败：" + name);
+                    return ok;
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("EditorWindow：预览失败 " + name + "：" + ex);
+                    if (_previewOpen && ReferenceEquals(_previewPane, pane)) SetStatus("预览失败：" + name);
+                    return false;
+                }
+            }
+            finally
+            {
+                _previewRenderGate.Release();
+            }
+        }
+
+        private void AttachLivePreviewEditor(CodeEditor editor)
+        {
+            if (ReferenceEquals(_livePreviewEditor, editor)) return;
+            if (_livePreviewEditor != null) _livePreviewEditor.TextEdited -= OnLivePreviewEditorTextEdited;
+            _livePreviewEditor = editor;
+            if (_livePreviewEditor != null) _livePreviewEditor.TextEdited += OnLivePreviewEditorTextEdited;
+        }
+
+        private void OnLivePreviewEditorTextEdited(CodeEditor editor)
+        {
+            try
+            {
+                if (!_previewOpen || _previewPane == null)
+                {
+                    CancelLivePreviewTimer();
+                    return;
+                }
+                // 范围：只改 web 预览路径；native MdXaml 兜底路径保持原样。
+                if (!(_previewPane is PreviewPaneWeb)) return;
+                if (editor == null) return;
+
+                TabDocument doc = EditorPane == null || EditorPane.Manager == null
+                    ? null : EditorPane.Manager.CurrentDocument;
+                if (doc == null || !ReferenceEquals(doc.Editor, editor)) return;
+                if (!ReferenceEquals(_livePreviewEditor, editor)) AttachLivePreviewEditor(editor);
+
+                _livePreviewDirty = true;
+                if (_livePreviewRendering) return;   // 渲染进行中：由循环合并最新文本
+                ScheduleLivePreviewTimer();
             }
             catch (Exception ex)
             {
-                Log.Error("EditorWindow：预览失败 " + name + "：" + ex);
-                SetStatus("预览失败：" + name);
+                Log.Warn("实时预览：键入调度失败：" + ex.Message);
+            }
+        }
+
+        private void ScheduleLivePreviewTimer()
+        {
+            if (_livePreviewTimer == null)
+            {
+                _livePreviewTimer = new System.Windows.Threading.DispatcherTimer
+                {
+                    Interval = TimeSpan.FromMilliseconds(LivePreviewDebounceMs)
+                };
+                _livePreviewTimer.Tick += delegate
+                {
+                    if (_livePreviewTimer != null) _livePreviewTimer.Stop();
+                    try
+                    {
+                        if (!_previewOpen || !(_previewPane is PreviewPaneWeb))
+                        {
+                            _livePreviewDirty = false;
+                            return;
+                        }
+                        StartLivePreviewLoop();
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Warn("实时预览：定时触发失败：" + ex.Message);
+                    }
+                };
+            }
+            _livePreviewTimer.Stop();
+            _livePreviewTimer.Start();
+        }
+
+        private void CancelLivePreviewTimer()
+        {
+            if (_livePreviewTimer != null && _livePreviewTimer.IsEnabled) _livePreviewTimer.Stop();
+        }
+
+        private Task StartLivePreviewLoop()
+        {
+            if (_livePreviewRendering && _livePreviewLoopTask != null) return _livePreviewLoopTask;
+            _livePreviewLoopTask = RunLivePreviewLoopAsync();
+            return _livePreviewLoopTask;
+        }
+
+        private async Task RunLivePreviewLoopAsync()
+        {
+            _livePreviewRendering = true;
+            try
+            {
+                while (_livePreviewDirty && _previewOpen && _previewPane is PreviewPaneWeb)
+                {
+                    _livePreviewDirty = false;
+                    await RenderPreviewInternalAsync(true).ConfigureAwait(true);
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Error("实时预览：渲染异常：" + ex);
+            }
+            finally
+            {
+                _livePreviewRendering = false;
+                _livePreviewLoopTask = null;
+                if (_livePreviewDirty && _previewOpen && _previewPane is PreviewPaneWeb)
+                {
+                    ScheduleLivePreviewTimer();
+                }
+            }
+        }
+
+        /// <summary>
+        /// selftest 用：显式跑完一轮实时预览（不等真实时钟，也不依赖 sleep）。
+        /// 预览关闭 / 非 web 引擎时返回 false 且不渲染；有在飞渲染时排队合并后等待完成。
+        /// </summary>
+        public async Task<bool> FlushLivePreviewAsync()
+        {
+            try
+            {
+                CancelLivePreviewTimer();
+                if (!_previewOpen || _previewPane == null || !(_previewPane is PreviewPaneWeb))
+                {
+                    _livePreviewDirty = false;
+                    return false;
+                }
+                _livePreviewDirty = true;
+                Task loop = _livePreviewRendering ? _livePreviewLoopTask : null;
+                if (loop == null) loop = StartLivePreviewLoop();
+                if (loop != null) await loop.ConfigureAwait(true);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("实时预览：Flush 失败：" + ex.Message);
                 return false;
             }
         }
@@ -1690,6 +1884,11 @@ namespace QuickNote.Cs
             // 用户拖过的宽度已在 DragCompleted 记住；这里**不**再拿程序设定的列宽回写，
             // 否则配置 preview_w 会被当成"用户宽度"，改配置就再也不生效了。
             _previewOpen = false;
+            // 卡AF：关闭预览 = 取消未到期定时器、作废在飞/排队渲染、摘掉编辑器订阅。
+            CancelLivePreviewTimer();
+            _livePreviewDirty = false;
+            _previewRequestGeneration++;
+            AttachLivePreviewEditor(null);
             PreviewColumn.Width = new GridLength(0);
             PreviewSplitterColumn.Width = new GridLength(0);
 
@@ -1736,6 +1935,9 @@ namespace QuickNote.Cs
             RefreshEmptyState();
 
             if (!_previewOpen) return;
+            TabDocument current = EditorPane == null || EditorPane.Manager == null
+                ? null : EditorPane.Manager.CurrentDocument;
+            AttachLivePreviewEditor(current == null ? null : current.Editor);
             Run(RenderPreviewAsync());
         }
 

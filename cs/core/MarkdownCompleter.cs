@@ -43,7 +43,9 @@ namespace QuickNote.Core
     ///      再输入第三个才会展开。直觉上的「打两个就闭合」不会发生。
     ///   2. <c>- [</c>：成对规则先于模式规则拦截 `[`，且模式又要求光标前已含 `- [`，
     ///      实际触发窗口极窄，很可能从未生效。
-    ///   3. <c>`</c> 与 <c>```</c> 靠 skip 规则共存（前者跳过"前面已是三连"的情况）。
+    ///   3. <c>`</c> 与 <c>```</c>：2026-12-31 用户实测反馈「连键敲 ```mermaid 变 ``mermaid`／丢 m」，
+    ///      根因是这两条的字面语义（行尾已出现触发串后，**下一个任意字符**触发并吞掉该字符）
+    ///      与围栏语法相冲。已把这两条从模式表移除：反引号按原样输入，不做自动配对/代码块展开。
     /// 对齐原则：**先照 py 字面，不"顺手修正"**；真机实测确认后再决定是否改。
     /// </summary>
     public static class MarkdownCompleter
@@ -65,8 +67,10 @@ namespace QuickNote.Core
             ("**",  "****",        2),
             ("~~",  "~~~~",        2),
             ("![",  "![]()",       3),
-            ("`",   "``",          1),
-            ("```", "```\n\n```",  4),
+            // 2026-12-31：反引号的两条（"`"→"``" 与 "```"→代码块骨架）已移除。
+            // 它们靠「行尾已出现触发串 + 再敲任意字符」触发，连键敲 ```mermaid 时
+            // 会在第 3 个 ` 被配成 `` 后错位、并把 m 吃掉（“```mermaid”→“``mermaid`”）。
+            // 反引号是围栏语法的语法字符，静默补对必然打断围栏输入；改为按原样输入。
             ("- [", "- [ ] ",      0),
         };
 
@@ -173,18 +177,7 @@ namespace QuickNote.Core
             if (trigger == "**" && StartsWith(lineAfter, "**")) return true;
             if (trigger == "~~" && StartsWith(lineAfter, "~~")) return true;
 
-            // 单反引号：右邻已是 ` → skip；光标前已是三连反引号 → 交给 ``` 处理
-            if (trigger == "`")
-            {
-                if (lineAfter.Length > 0 && lineAfter[0] == '`') return true;
-                if (EndsWith(lineBefore, "```")) return true;
-                // 当前光标前恰好是三连（lineBefore 以 ``` 结尾）时已上跳；
-                // py 原判据是 line[col-3:col]，此处等价。
-                if (lineBefore.Length >= 3 && lineBefore.EndsWith("```", StringComparison.Ordinal)) return true;
-            }
-
-            // 三反引号：右邻已是 ``` → skip
-            if (trigger == "```" && StartsWith(lineAfter, "```")) return true;
+            // 反引号两条模式已移除（2026-12-31，见 Patterns 注释），这里不再需要对应 skip 规则。
 
             return false;
         }

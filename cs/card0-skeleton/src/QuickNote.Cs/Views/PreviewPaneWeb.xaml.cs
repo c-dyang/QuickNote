@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Globalization;
 using System.IO;
 using System.Text;
@@ -159,8 +159,11 @@ namespace QuickNote.Cs.Views
 
             try
             {
-                _bodyHtml = MarkdownRenderer.RenderBody(markdown ?? string.Empty);
-                _lastHtml = _bodyHtml;
+                // 卡AF：Markdig 解析放到线程池，避免实时键入时占用 UI 线程。
+                string bodyHtml = await Task.Run(delegate
+                {
+                    return MarkdownRenderer.RenderBody(markdown ?? string.Empty);
+                }).ConfigureAwait(true);
                 _noteDir = noteDir;
 
                 bool core = await EnsureCoreAsync().ConfigureAwait(true);
@@ -174,7 +177,10 @@ namespace QuickNote.Cs.Views
                 }
 
                 MaybeReloadTheme();
-                await ExecuteRenderAsync(_bodyHtml).ConfigureAwait(true);
+                await ExecuteRenderAsync(bodyHtml).ConfigureAwait(true);
+                // 卡AF：渲染成功后才更新「最近一次成功」快照；失败时保留上一次画面/HTML，不白屏。
+                _bodyHtml = bodyHtml;
+                _lastHtml = bodyHtml;
                 Log.Info("预览（web）：渲染完成 字符=" + (markdown ?? string.Empty).Length
                          + " 主题=" + _themeName
                          + " 基准目录=" + (string.IsNullOrWhiteSpace(noteDir) ? "<无>" : noteDir));
