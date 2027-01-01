@@ -131,17 +131,17 @@ QuickNote 把这两个入口都压到最小：
 ## 构建与自检
 
 ```powershell
-dotnet build card0-skeleton/QuickNote.Cs.sln -c Release
+dotnet build QuickNote.Cs.sln -c Release
 
 # 全量 UI 自检（需要没有其它实例在跑）
-card0-skeleton/src/QuickNote.Cs/bin/Release/QuickNote.Cs.exe --selftest --ui --batch-z
+src/QuickNote.Cs/bin/Release/QuickNote.Cs.exe --selftest --ui --batch-z
 ```
 
 数据层是两个可独立测试的类库：
 
 ```powershell
-dotnet test card1-caldav/CalDavService.sln -c Release   # CalDAV
-dotnet test card2-webdav/FileStore.sln -c Release       # 本地 / WebDAV 同构文件层
+dotnet test tests/CalDavService.Tests/CalDavService.Tests.csproj -c Release   # CalDAV
+dotnet test tests/FileStore.Tests/FileStore.Tests.csproj -c Release         # 本地 / WebDAV 同构文件层
 ```
 
 ## 已知边界（先说清楚，免得你试完觉得被骗）

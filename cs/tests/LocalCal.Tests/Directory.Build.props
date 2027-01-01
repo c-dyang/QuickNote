@@ -1,0 +1,32 @@
+<Project>
+
+  <!--
+    LocalCal / LocalCal.Tests 共用同一份「预构建 DLL」引用（原 card5-localcal/Directory.Build.props）。
+    指向仓根 refs/ 下的预构建产物（原 _refs-20261128/）。
+  -->
+  <ItemGroup>
+    <Reference Include="CalDavService">
+      <HintPath>$(MSBuildThisFileDirectory)..\..\refs\CalDavService.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="FileStore">
+      <HintPath>$(MSBuildThisFileDirectory)..\..\refs\FileStore.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="CalDAVNet">
+      <HintPath>$(MSBuildThisFileDirectory)..\..\refs\CalDAVNet.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <!--
+      Ical.Net 只能走 PackageReference：refs/ 里那份 Ical.Net.dll 的 netstandard2.0 依赖闭包
+      （System.Memory / System.Buffers / System.Runtime.CompilerServices.Unsafe / ...）不在 refs/ 里，
+      而 <Reference> 不会把依赖传递到引用方，手工补 6 个 shim 只会把版本号钉死在 csproj 里。
+      这里用的就是 CalDavService 同一个版本 5.2.4（本机 NuGet 缓存已有，无需联网），拿到的是同一份程序集。
+    -->
+    <PackageReference Include="Ical.Net" Version="5.2.4" />
+  </ItemGroup>
+
+</Project>

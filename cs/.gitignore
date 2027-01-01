@@ -1,0 +1,9 @@
+bin/
+obj/
+.vs/
+*.user
+*.suo
+_cb_out/
+*.bak-*
+data/
+!src/QuickNote.Cs/data/
