@@ -1,5 +1,10 @@
 QuickNote 2027.1.1.1 — 记事本升级：动态根 / 三区侧栏 / 去本地根 / 托盘与外部打开修复
 
+安装（Windows x64）：
+
+- **正式安装包** `QuickNote-Setup-v3-2027-01-01.exe`（Inno Setup 6，按用户安装到 `%LOCALAPPDATA%\Programs\QuickNote`，免管理员；可选桌面快捷方式；带卸载项；卸载保留 `data\` 用户数据）。`.md` 关联与开机自启仍由 App 设置页管理。
+- 便携版 `QuickNote-v3-2027-01-01-win64.zip` 照旧：解压即用。
+
 重构与功能（C# 版，2027-01-01）：
 
 - **目录结构重整**：项目从「按卡命名」的目录整理为常规多项目工程 —— 根 `QuickNote.Cs.sln`、`src/`（QuickNote.Cs / QuickNote.Core / CalDAVNet / CalDavService / FileStore / LocalCal / probe）、`tests/`（4 个项目）、`tools/`（含 `release/`）、`docs/`、`handoff/`、`refs/`；构建/自检命令同步更新到 README。
